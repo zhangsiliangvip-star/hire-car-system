@@ -79,6 +79,10 @@ test("staff switch API guards access, origin and strict versioned inputs and nev
     expectedVersion: 2, action: "delete" }))).status, 200);
   assert.equal(deletion.calls[0].name, "staff_delete_advance_item");
   assert.equal((await handler({ error: { code: "40001" } }).POST(post())).status, 409);
+  const mismatch = await handler({ error: { code: "PT409", message: "Booked advance changed" } }).POST(post());
+  assert.equal(mismatch.status, 409);
+  assert.match((await mismatch.json()).error, /立替明细与订单已入账金额不一致/);
+  assert.equal((await handler({ error: { code: "PT409", message: "Claim changed; refresh" } }).POST(post())).status, 409);
   assert.equal((await handler({ error: { code: "42501" } }).POST(post())).status, 403);
   assert.equal((await handler({ switchResult: null }).POST(post())).status, 503);
 });

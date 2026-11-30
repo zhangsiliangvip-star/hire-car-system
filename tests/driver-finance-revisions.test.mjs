@@ -89,6 +89,7 @@ async function fixture(t) {
   await db.exec(read("20261204000000_staff_advance_item_delete"));
   await db.exec(read("20261211000000_future_driver_advance_prefill"));
   await db.exec(read("20261212000000_driver_finance_order_names"));
+  await db.exec(read("20261216000000_staff_advance_conflict_codes"));
   let sequence = 100;
   const request = () => `00000000-0000-4000-8000-${String(sequence++).padStart(12, "0")}`;
   const scalar = async (sql, args = []) => (await db.query(sql, args)).rows[0].value;
@@ -169,7 +170,7 @@ test("staff deletes one expense, reverses only its amount and preserves photos i
   await assert.rejects(run(), /access required/);
   await db.exec(`update public.profiles set region_id='${region}'`);
   await db.exec(`update public.orders set finance_by_date=jsonb_set(finance_by_date,'{${date},driverAdvanceCompanyReport}','100') where id='${order}'`);
-  await assert.rejects(run(), /Booked advance changed/);
+  await assert.rejects(run(), error => error.code === "PT409" && /Booked advance changed/.test(error.message));
   assert.equal(await scalar("select version as value from public.driver_finance_claims where claim_id=$1", [c.claim_id]), c.version);
   await db.exec(`update public.orders set finance_by_date=jsonb_set(finance_by_date,'{${date},driverAdvanceCompanyReport}','1900') where id='${order}'`);
   const before = await day();
@@ -205,6 +206,12 @@ test("single expense switch transfers only its amount and all photos and keeps o
     "select public.staff_switch_advance_item($1,$2,$3,$4,'trip',$5) as value",
     [order, date, c.claim_id, version, expense]);
   await assert.rejects(run(ids[19]), /Expense changed/);
+  await db.exec(`update public.orders set finance_by_date=jsonb_set(finance_by_date,'{${date},driverAdvanceCompanyReport}','1000') where id='${order}'`);
+  const inconsistent = await day();
+  await assert.rejects(run(), error => error.code === "PT409" && /Booked advance changed/.test(error.message));
+  assert.deepEqual(await day(), inconsistent);
+  assert.equal(await scalar("select version as value from public.driver_finance_claims where claim_id=$1", [c.claim_id]), c.version);
+  await db.exec(`update public.orders set finance_by_date=jsonb_set(finance_by_date,'{${date},driverAdvanceCompanyReport}','6100') where id='${order}'`);
   assert.equal((await day()).driverAdvanceCompanyReport, 6100);
   await run();
   const source = await scalar("select to_jsonb(c) as value from public.driver_finance_claims c where claim_id=$1", [c.claim_id]);

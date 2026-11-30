@@ -75,8 +75,13 @@ export async function POST(request: Request) {
       });
       if (result.error) {
         console.error("Staff advance switch rejected.", { code: result.error.code });
-        return jsonResponse({ error: deleting ? "削除未完成：申報、订单或已入账金额已变化。請刷新核对。" : "切换未完成：申報或已入账金额已变化、目标类别待审核，或超出明细/金额限制。請刷新核对。" },
-          { status: result.error.code === "42501" ? 403 : result.error.code === "40001" ? 409 :
+        const conflict = result.error.code === "40001" || result.error.code === "PT409";
+        const error = conflict && result.error.message === "Booked advance changed"
+          ? "立替明细与订单已入账金额不一致，操作未完成。請核对金额后再处理。"
+          : deleting ? "削除未完成：申報、订单或已入账金额已变化。請刷新核对。"
+          : "切换未完成：申報或已入账金额已变化、目标类别待审核，或超出明细/金额限制。請刷新核对。";
+        return jsonResponse({ error },
+          { status: result.error.code === "42501" ? 403 : conflict ? 409 :
             result.error.code === "22023" ? 400 : 503 });
       }
       return jsonResponse(deleting ? z.object({ deleted: z.literal(true) }).strict().parse(result.data) :
