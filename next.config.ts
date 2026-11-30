@@ -1,7 +1,7 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
-  ...(process.env.DRIVER_PWA_TEST_MODE === "zsipqwipauzgbqvppwjf"
+  ...(["zsipqwipauzgbqvppwjf", "local"].includes(process.env.DRIVER_PWA_TEST_MODE ?? "")
     ? { distDir: ".next-driver-pwa", allowedDevOrigins: ["172.20.10.4"] }
     : {}),
 };

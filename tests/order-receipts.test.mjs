@@ -23,6 +23,9 @@ function load(relative, mocks = {}, globals = {}) {
   return compiled.exports;
 }
 const schemas = load("lib/driver/order-receipts.ts");
+const finance = load("lib/driver/finance.ts", { "./fuel": load("lib/driver/fuel.ts") });
+const advancePrint = load("lib/order-advance-print.ts");
+const exportSchemas = load("lib/driver/order-advance-export.ts");
 const receiptPrint = load("lib/order-receipt-print.ts", { "@/lib/driver/order-receipts": schemas });
 const printMock = { "@/lib/order-receipt-print": receiptPrint, "@/lib/print-a4": { printA4Html: async () => {} } };
 const { jsonResponse } = load("lib/api-response.ts");
@@ -33,17 +36,17 @@ const rows = [
   { bucket: "driver-fuel-receipts", path: "fuel.jpg", category: "fuel", detail: "Fuel" },
 ];
 const data = { enabled: true, receipts: rows.map(row => ({ ...row, url: `https://receipts.example/${row.path}` })) };
-function handler({ enabled = true, profile = { role: "user" }, result = rows, error = null, signing = "ok",
+function handler({ enabled = true, profile = { role: "admin" }, result = rows, error = null, signing = "ok",
   advances = [], switchResult = { switched: true }, origin = true } = {}) {
   const calls = []; const signs = [];
   const api = load("app/api/order-receipts/route.ts", {
-    "@/lib/api-response": { jsonResponse }, "@/lib/driver/order-receipts": schemas,
+    "@/lib/api-response": { jsonResponse }, "@/lib/driver/order-receipts": schemas, "@/lib/driver/finance": finance,
     "@/lib/driver/test-runtime": { isDriverPwaEnabled: () => enabled, isDriverPwaTestMode: () => false },
     "@/lib/driver/assignment-action": { isDriverActionOrigin: () => origin },
     "@/lib/supabase/authorization": { getAuthenticatedProfile: async () => ({ profile, supabase: {
       rpc: async (name, args) => { calls.push({ name, args }); return {
         data: name === "staff_order_advances" ? advances : name === "staff_delete_advance_item" ? { deleted: true } :
-          name === "staff_switch_advance_item" ? switchResult : result, error }; },
+          name === "staff_switch_advance_item" || name === "admin_switch_pending_advance_item" ? switchResult : result, error }; },
       storage: { from: bucket => ({ createSignedUrls: async (paths, expiry) => {
         signs.push({ bucket, paths, expiry });
         return { error: signing === "failed" ? new Error("failed") : null,
@@ -55,12 +58,57 @@ function handler({ enabled = true, profile = { role: "user" }, result = rows, er
 }
 function request(query = `orderId=${id}&date=2026-10-27`) { return new Request(`https://staff.example/api/order-receipts?${query}`); }
 
+test("advance PDF template escapes text, excludes photos and sums large orders precisely", () => {
+  const item = { date: "2026-10-27", driver: "D <x>", vehicle: "Bus", vehiclePlate: "123",
+    category: "company", detail: "Toll & parking", amount: 99999999999999, legacyAutoApproved: true };
+  const html = advancePrint.buildOrderAdvancePrintHtml({
+    orderName: "<Order>", startDate: "2026-10-27", endDate: "2026-10-28", pickup: "A", destination: "B",
+    pendingCount: 1, items: Array.from({ length: 100 }, () => item),
+  });
+  assert.match(html, /&lt;Order&gt;/);
+  assert.match(html, /D &lt;x&gt;/);
+  assert.match(html, /Toll &amp; parking/);
+  assert.match(html, /9,999,999,999,999,900/);
+  assert.match(html, /可能为历史自动入账/);
+  assert.doesNotMatch(html, /<img|<script/);
+});
+
+test("advance export API gates access and rejects invalid projections", async () => {
+  const projection = { orderName: "Order", startDate: "2026-10-27", endDate: "2026-10-28",
+    pickup: "A", destination: "B", pendingCount: 1, items: [{ date: "2026-10-27", driver: "D",
+      vehicle: "Bus", vehiclePlate: "", category: "company", detail: "Toll", amount: 100,
+      legacyAutoApproved: false }] };
+  function exportHandler({ profile = { role: "user" }, data = projection, error = null } = {}) {
+    const calls = [];
+    const api = load("app/api/order-advance-export/route.ts", {
+      "@/lib/api-response": { jsonResponse }, "@/lib/driver/order-advance-export": exportSchemas,
+      "@/lib/driver/test-runtime": { isDriverPwaEnabled: () => true },
+      "@/lib/supabase/authorization": { getAuthenticatedProfile: async () => ({ profile, supabase: {
+        rpc: async (name, args) => { calls.push({ name, args }); return { data, error }; },
+      } }) },
+    });
+    return { ...api, calls };
+  }
+  const get = query => new Request(`https://staff.example/api/order-advance-export?${query}`);
+  const h = exportHandler();
+  assert.deepEqual(await (await h.GET(get(`orderId=${id}`))).json(), projection);
+  assert.equal(h.calls[0].name, "staff_order_advance_export");
+  assert.equal((await exportHandler({ profile: null }).GET(get(`orderId=${id}`))).status, 403);
+  assert.equal((await exportHandler({ error: { code: "42501" } }).GET(get(`orderId=${id}`))).status, 403);
+  assert.equal((await exportHandler().GET(get(`orderId=${id}&orderId=${id}`))).status, 400);
+  assert.equal((await exportHandler({ data: { ...projection, items: [{ ...projection.items[0], receipts: ["private"] }] } })
+    .GET(get(`orderId=${id}`))).status, 503);
+});
+
 test("staff switch API guards access, origin and strict versioned inputs and never hides conflicts", async () => {
   const body = { orderId: id, date: "2026-10-27", claimId: id, expectedVersion: 2, category: "trip" };
   const post = (value = body, headers = { "Content-Type": "application/json" }) =>
     new Request("https://staff.example/api/order-receipts", { method: "POST", headers, body: JSON.stringify(value) });
   assert.equal((await handler({ enabled: false }).POST(post())).status, 404);
   assert.equal((await handler({ profile: null }).POST(post())).status, 403);
+  const staff = handler({ profile: { role: "user" } });
+  assert.equal((await staff.POST(post())).status, 403);
+  assert.equal(staff.calls.length, 0);
   assert.equal((await handler({ origin: false }).POST(post())).status, 403);
   assert.equal((await handler().POST(post(body, {}))).status, 415);
   for (const value of [{ ...body, expectedVersion: 0 }, { ...body, category: "fuel" }, { ...body, driverId: id }])
@@ -78,6 +126,13 @@ test("staff switch API guards access, origin and strict versioned inputs and nev
   assert.equal((await deletion.POST(post({ orderId: id, date: body.date, claimId: id, expenseId: id,
     expectedVersion: 2, action: "delete" }))).status, 200);
   assert.equal(deletion.calls[0].name, "staff_delete_advance_item");
+  const pending = handler();
+  const pendingBody = { ...body, action: "pending-switch", expenseId: id };
+  assert.equal((await pending.POST(post(pendingBody))).status, 200);
+  assert.equal(pending.calls[0].name, "admin_switch_pending_advance_item");
+  assert.equal(pending.calls[0].args.target_expense, id);
+  assert.equal((await handler().POST(post({ ...pendingBody, expenseId: undefined }))).status, 400);
+  assert.equal((await handler({ profile: { role: "user" } }).POST(post(pendingBody))).status, 403);
   assert.equal((await handler({ error: { code: "40001" } }).POST(post())).status, 409);
   const mismatch = await handler({ error: { code: "PT409", message: "Booked advance changed" } }).POST(post());
   assert.equal(mismatch.status, 409);
@@ -105,7 +160,7 @@ test("order receipt API gates test mode and staff, validates exact order/date an
   const response = await h.GET(request());
   assert.equal(response.status, 200);
   assert.match(response.headers.get("Cache-Control"), /no-store/);
-  assert.deepEqual(await response.json(), { ...data, advances: [] });
+  assert.deepEqual(await response.json(), { ...data, advances: [], canManageAdvances: true });
   assert.deepEqual(JSON.parse(JSON.stringify(h.calls)), [
     { name: "staff_order_receipts", args: { target_order: id, target_date: "2026-10-27" } },
     { name: "staff_order_advances", args: { target_order: id, target_date: "2026-10-27" } },
@@ -113,8 +168,10 @@ test("order receipt API gates test mode and staff, validates exact order/date an
   assert.equal(h.signs.length, 2);
   assert.ok(h.signs.every(sign => sign.expiry === 300));
   const empty = handler({ result: [] });
-  assert.deepEqual(await (await empty.GET(request())).json(), { enabled: true, receipts: [], advances: [] });
+  assert.deepEqual(await (await empty.GET(request())).json(), { enabled: true, receipts: [], advances: [], canManageAdvances: true });
   assert.equal(empty.signs.length, 0);
+  const staff = handler({ profile: { role: "user" } });
+  assert.equal((await (await staff.GET(request())).json()).canManageAdvances, false);
 });
 
 test("receipt API never disguises access, malformed rows or partial signing failures as no receipts", async () => {
@@ -335,7 +392,7 @@ test("category and individual selection print only chosen advances, guard double
 test("desktop switch uses latest claim version, blocks unsaved edits and double clicks and distinguishes refresh failures", async () => {
   const advance = { claimId: id, category: "company", version: 7, amount: 1500, detail: "Parking",
     expenses: [{ id, type: "company", detail: "Parking", amount: 1500, receipts: [] }] };
-  const states = [{ ...data, advances: [advance] }, "", null, 0, [], false, "", false, "", ""];
+  const states = [{ ...data, advances: [advance], canManageAdvances: true }, "", null, 0, [], false, "", false, "", ""];
   const refs = []; let cursor = 0; let refCursor = 0; let button; let resolve;
   let writes = 0; let refreshed = 0; let payload; let deleteButton; let confirmed = false;
   const runtime = require("react/jsx-runtime");
@@ -372,6 +429,12 @@ test("desktop switch uses latest claim version, blocks unsaved edits and double 
   const detailRow = row.slice(row.indexOf('class="advanceRow"'));
   assert.ok(detailRow.indexOf('class="advanceDetail">Parking') < detailRow.indexOf('class="advanceAmount">¥1,500'));
   assert.ok(detailRow.indexOf('class="advanceAmount">¥1,500') < detailRow.indexOf("切换为旅報立替"));
+  states[0] = { ...data, advances: [advance], canManageAdvances: false };
+  const readonly = render();
+  assert.match(readonly, /Parking/);
+  assert.doesNotMatch(readonly, /切换为旅報立替|削除Parking/);
+  states[0] = { ...data, advances: [advance], canManageAdvances: true };
+  render();
   assert.match(layout.slice(right), /暂无明细/);
   assert.match(css, /\.advanceColumns \{[^}]*grid-template-columns: repeat\(2, minmax\(0, 1fr\)\)/);
   if (process.env.ORDER_ADVANCE_COLUMNS_FILE)
@@ -383,12 +446,12 @@ test("desktop switch uses latest claim version, blocks unsaved edits and double 
   resolve(Response.json({ switched: true })); await new Promise(done => setImmediate(done));
   assert.equal(refreshed, 1);
   assert.match(render(), /订单财务已同步/);
-  states[0] = { ...data, advances: [advance] };
+  states[0] = { ...data, advances: [advance], canManageAdvances: true };
   render(false, true); button.onClick();
   resolve(Response.json({ switched: true })); await new Promise(done => setImmediate(done));
   assert.match(render(), /类别已切换，但订单汇总刷新失败/);
   assert.equal(writes, 2);
-  states[0] = { ...data, advances: [advance] };
+  states[0] = { ...data, advances: [advance], canManageAdvances: true };
   render(); deleteButton.onClick(); assert.equal(writes, 2);
   confirmed = true; deleteButton.onClick(); assert.equal(writes, 3);
   assert.equal(payload.action, "delete"); assert.equal(payload.expenseId, id);

@@ -1,7 +1,7 @@
 import { driverWagePdfFilename, renderPaymentDocumentPdf, savePdfBatchToDirectory } from "@/lib/driver-wage-download";
 import { buildDriverPaymentInvoiceHtml, validatePaymentInvoiceDownload, type DriverPaymentInvoice } from "@/lib/driver-payment";
 
-function saveBlob(blob: Blob, name: string) {
+export function saveBlob(blob: Blob, name: string) {
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url; link.download = name;

@@ -19,6 +19,7 @@ export type ActiveView =
   | "balance"
   | "login"
   | "audit"
+  | "advanceReviewHistory"
   | "drivers"
   | "vehicles"
   | "sources"

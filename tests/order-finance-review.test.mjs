@@ -116,8 +116,10 @@ function controller({ mode = "ok", blocked = false } = {}) {
   }, {
     document, window: { confirm: () => true },
     fetch: async (url, options) => {
-      if (!options.method) return Response.json({ enabled: true, rows });
+      if (!options.method) return mode === "move-refresh-failed" ? Response.json({ error: "Failed" }, { status: 503 }) :
+        Response.json({ enabled: true, rows });
       const body = JSON.parse(options.body); calls.push({ url, body });
+      if (body.action === "pending-switch") return Response.json({ switched: true });
       const row = body.fuelId ? rows[2] : rows.find(item => item.kind === "finance" &&
         item.claim.assignmentId === body.assignmentId && item.claim.category === body.category);
       const claim = { ...row.claim, status: body.decision, version: mode === "mismatch" ? 99 : row.claim.version + 1 };
@@ -144,6 +146,21 @@ function controller({ mode = "ok", blocked = false } = {}) {
     signOut: () => authCallback("SIGNED_OUT"),
   };
 }
+test("pending category change uses claim version and warns if the list refresh fails", async () => {
+  for (const mode of ["ok", "move-refresh-failed"]) {
+    const c = controller({ mode });
+    const row = { ...rows[0], claim: { ...rows[0].claim, claimId: second } };
+    await c.props.move(row, row.claim.expenses[0]);
+    assert.deepEqual(c.calls[0], { url: "/api/order-receipts", body: { orderId: id, date: row.date,
+      claimId: second, expectedVersion: 1, expenseId: id, action: "pending-switch", category: "trip" } });
+    if (mode === "ok") assert.match(c.states[2], /已切换待审核/);
+    else {
+      assert.equal(c.states[0], null);
+      assert.match(c.states[1], /已切换.*勿重复操作/);
+    }
+    assert.equal(c.approved, 0);
+  }
+});
 test("order review drawer isolates the order and rejects without booking, removing only the exact pending category", async () => {
   const c = controller();
   assert.equal(c.props.rows.length, 3);
@@ -288,9 +305,28 @@ test("pending receipt thumbnails use private buckets, open large previews and su
   }
 });
 
-test("order finance list wires review with save protection and explicit server-only totals synchronization", () => {
+test("pending panel lists only current-region orders with their dates, drivers and review counts", () => {
+  let context = { data: { enabled: true, rows }, busy: false, blocked: false, open() {} };
+  const { OrderFinanceReviewList } = load("components/order-finance-review.tsx", {
+    react: { ...React, useContext: () => context },
+    "@/lib/driver/order-review": reviewSchemas, "@/lib/driver/finance": finance, "@/lib/driver/fuel": fuel,
+    "@/lib/driver/order-receipts": receiptSchemas, "@/components/order-receipts": {},
+    "./order-receipts.module.css": { default: {} }, "@/lib/supabase/browser": {},
+  });
+  const orders = [{ id, customer: "Cross-month order" }, { id: "another-region", customer: "No pending" }];
+  const render = () => renderToStaticMarkup(React.createElement(OrderFinanceReviewList, { orders }));
+  const html = render();
+  for (const text of ["Cross-month order", "2026-10-25", "2026-10-26", "Test driver", "待审核 3 项"]) {
+    assert.ok(html.includes(text), text);
+  }
+  assert.doesNotMatch(html, /Other driver|Other order|No pending/);
+  context = { ...context, data: { enabled: false, rows } };
+  assert.equal(render(), "");
+});
+
+test("order finance review panel retains save protection and explicit server-only totals synchronization", () => {
   const source = readFileSync(new URL("../app/page.tsx", import.meta.url), "utf8");
-  assert.doesNotMatch(source, /<OrderFinanceReviewButton/);
+  assert.match(source, /<OrderFinanceReviewList orders=\{orders\}/);
   assert.match(source, /blocked=\{pendingSaveCount > 0 \|\| Boolean\(persistenceError\)\}/);
   assert.match(source, /onApproved=\{refreshApprovedOrderFinance\}/);
   assert.match(source, /const refreshedOrders = \(payload as DashboardData\)\.orders/);

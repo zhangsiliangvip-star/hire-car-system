@@ -35,6 +35,20 @@ const { isDriverActionOrigin } = load("lib/driver/assignment-action.ts", {
   "@/lib/api-response": { jsonResponse }, "@/lib/driver/authorization": {},
   "@/lib/driver/orders": {}, "@/lib/driver/test-runtime": {},
 });
+test("isolated loopback origin handles Next's localhost normalization without relaxing other origins", () => {
+  const make = (origin, host) => new Request("http://localhost:3100/api/driver/finance", {
+    headers: { ...(origin === null ? {} : { Origin: origin }), Host: host },
+  });
+  assert.equal(isDriverActionOrigin(make("http://127.0.0.1:3100", "127.0.0.1:3100"), true), true);
+  assert.equal(isDriverActionOrigin(make("http://127.0.0.1:3100", "127.0.0.1:3100"), false), false);
+  for (const [origin, host] of [
+    [null, "127.0.0.1:3100"],
+    ["http://evil.example", "127.0.0.1:3100"],
+    ["http://127.0.0.1:3100", "evil.example"],
+    ["http://127.0.0.1:3101", "127.0.0.1:3101"],
+    ["http://172.20.10.4:3100", "172.20.10.4:3100"],
+  ]) assert.equal(isDriverActionOrigin(make(origin, host), true), false);
+});
 const id = "c6000000-0000-4000-8000-000000000001";
 const expense = { id, type: "company", detail: "Parking", amount: 1500, receipts: [] };
 const claim = { assignmentId: id, category: "company", version: 1, status: "pending", expenses: [expense],
@@ -215,13 +229,16 @@ test("review is test-only and admin-only for reads and writes", async () => {
   }
 });
 test("review forwards strict decision and version, requires reason on rejection", async () => {
-  const decision = { assignmentId: id, category: "company", expectedVersion: 1, decision: "approved", note: "" };
-  const h = handler({ admin: true, result: { ...claim, version: 2, status: "approved" } });
+  const decision = { assignmentId: id, claimId: id, category: "company", expectedVersion: 1, decision: "approved", note: "" };
+  const h = handler({ admin: true, result: { ...claim, claimId: id, version: 2, status: "approved" } });
   assert.equal((await h.POST(request(decision, undefined, undefined, true))).status, 200);
-  assert.equal(h.calls[0].name, "review_driver_finance");
+  assert.equal(h.calls[0].name, "review_driver_advance");
+  assert.equal(h.calls[0].args.target_claim, id);
   assert.equal(h.calls[0].args.expected_version, 1);
+  assert.equal((await handler({ admin: true, result: { ...claim, version: 2, status: "approved" } })
+    .POST(request(decision, undefined, undefined, true))).status, 503);
   for (const [body, status] of [[{ ...decision, decision: "rejected" }, 400],
-    [{ ...decision, amount: 10 }, 400], ["x".repeat(4097), 413]]) {
+    [{ ...decision, amount: 10 }, 400], [{ ...decision, claimId: undefined }, 400], ["x".repeat(4097), 413]]) {
     const invalid = handler({ admin: true });
     assert.equal((await invalid.POST(request(body, undefined, undefined, true))).status, status);
     assert.equal(invalid.calls.length, 0);
@@ -657,22 +674,26 @@ test("correction schemas permit clearing existing advances/fuel but not empty in
   assert.equal(fuel.fuelClaimSchema.safeParse({ ...fuelClaim, amount: 0 }).success, true);
 });
 
-test("approved finance corrections send the latest version and preserve the other category's draft", async () => {
+test("a new advance after approval creates a separate pending claim and preserves the other draft", async () => {
   const calls = [];
+  const nextId = id.replace(/1$/, "5");
   const h = renderFinance({ status: "approved", fetch: async (_url, init) => {
     const body = JSON.parse(init.body); calls.push(body);
-    return Response.json({ claim: { ...claim, expenses: body.expenses, status: "approved", version: 4 } });
+    return Response.json({ claim: { ...claim, claimId: nextId, expenses: body.expenses, status: "pending", version: 1 } });
   } });
+  h.states[2].trips[0].claims[0].claimId = id;
+  const companyDraft = { ...expense, id: id.replace(/1$/, "4"), amount: 700 };
   const tripDraft = { ...expense, id: id.replace(/1$/, "3"), type: "trip", amount: 800 };
-  h.states[4] = [tripDraft];
+  h.states[4] = [companyDraft, tripDraft];
   h.render();
   h.buttons.find(button => button.children === "保存社報立替并提交").onClick({ currentTarget: { value: "company" } });
   await new Promise(resolve => setImmediate(resolve));
-  assert.equal(calls[0].expectedVersion, 1);
-  assert.deepEqual(calls[0].expenses, []);
-  assert.equal(h.states[2].trips[0].claims.find(item => item.category === "company").version, 4);
-  assert.equal(h.states[4][0], tripDraft);
-  assert.match(h.render(), /已保存并更新訂単当天财务/);
+  assert.equal(calls[0].expectedVersion, 0);
+  assert.deepEqual(calls[0].expenses, [companyDraft]);
+  assert.equal(h.states[2].trips[0].claims.find(item => item.claimId === id).status, "approved");
+  assert.equal(h.states[2].trips[0].claims.find(item => item.claimId === nextId).status, "pending");
+  assert.equal(h.states[4][1], tripDraft);
+  assert.match(h.render(), /已提交，待后台确认/);
 });
 
 test("saved corrections refresh server-calculated wages without losing other drafts or offering duplicate approval on refresh failure", async () => {

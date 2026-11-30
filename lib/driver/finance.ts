@@ -24,6 +24,7 @@ export const financeSubmissionSchema = z.object({
     value.overtimeHours === 0 && (value.expenses.length > 0 || value.expectedVersion > 0) &&
       value.expenses.every(item => item.type === value.category)));
 export const financeClaimSchema = z.object({
+  claimId: z.uuid().optional(),
   assignmentId: z.uuid(), version: z.number().int().positive(),
   historical: z.boolean().optional(),
   category: financeCategorySchema,
@@ -36,7 +37,7 @@ export const financeTripSchema = z.object({
   pickup: z.string(), destination: z.string(),
   historical: z.boolean().optional(),
   existingOvertimeHours: z.number().nonnegative(),
-  claims: z.array(financeClaimSchema).max(3),
+  claims: z.array(financeClaimSchema),
 }).strict();
 export const financeDataSchema = z.object({
   fuelClaims: z.array(fuelClaimSchema),
@@ -49,9 +50,11 @@ export const financeDataSchema = z.object({
 }).strict();
 export const financeReviewSchema = z.object({
   assignmentId: z.uuid(), expectedVersion: z.number().int().positive(),
+  claimId: z.uuid().optional(),
   category: financeCategorySchema,
   decision: z.enum(["approved", "rejected"]), note: z.string().trim().max(500),
-}).strict().refine(value => value.decision !== "rejected" || value.note.length > 0);
+}).strict().refine(value => (value.decision !== "rejected" || value.note.length > 0) &&
+  (value.category === "overtime" || value.claimId !== undefined));
 export type Expense = z.infer<typeof expenseSchema>;
 export type FinanceData = z.infer<typeof financeDataSchema>;
 export function expenseTotals(expenses: Expense[]) {

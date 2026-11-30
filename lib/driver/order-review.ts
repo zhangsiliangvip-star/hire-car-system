@@ -14,5 +14,6 @@ export const orderReviewDataSchema = z.object({
 }).strict();
 export type OrderReviewRow = z.infer<typeof orderReviewRowSchema>;
 export function orderReviewKey(row: OrderReviewRow) {
-  return row.kind === "fuel" ? `fuel-${row.claim.id}` : `${row.claim.assignmentId}-${row.claim.category}`;
+  return row.kind === "fuel" ? `fuel-${row.claim.id}` :
+    row.claim.claimId ?? `${row.claim.assignmentId}-${row.claim.category}`;
 }

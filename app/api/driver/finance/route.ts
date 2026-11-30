@@ -78,8 +78,8 @@ export async function POST(request: Request) {
     });
     if (error) {
       console.error("Driver finance submission rejected.", { code: error.code });
-      return jsonResponse({ error: error.code === "40001" ? "申報或已入账金額已变化，請重新打开财务页核对；若后台已调整金額，請联系管理员后再修改。" :
-        "申報未获确认，請检查行程权限和票据后重试。" }, { status: error.code === "40001" ? 409 :
+      return jsonResponse({ error: ["40001", "PT409"].includes(error.code) ? "申報或已入账金額已变化，請重新打开财务页核对；若后台已调整金額，請联系管理员后再修改。" :
+        "申報未获确认，請检查行程权限和票据后重试。" }, { status: ["40001", "PT409"].includes(error.code) ? 409 :
         error.code === "42501" ? 403 : ["22023", "22P02", "23514"].includes(error.code) ? 422 : 503 });
     }
     return jsonResponse({ claim: financeClaimSchema.parse(data) });

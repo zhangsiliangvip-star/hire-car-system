@@ -12,6 +12,7 @@ import { fuelClaimSchema, fuelReviewRowSchema } from "@/lib/driver/fuel";
 const rowsSchema = z.object({ fuelRows: z.array(fuelReviewRowSchema), rows: z.array(z.object({ driverName: z.string(), date: z.string(),
   pickup: z.string(), destination: z.string(), claim: financeClaimSchema })) });
 type Row = z.infer<typeof rowsSchema>["rows"][number];
+const rowKey = (row: Row) => row.claim.claimId ?? `${row.claim.assignmentId}-${row.claim.category}`;
 export default function Review() {
   const [month, setMonth] = useState(() => japanDate().slice(0, 7));
   const [rows, setRows] = useState<Row[]>([]);
@@ -62,7 +63,7 @@ export default function Review() {
   }, [month, revision]);
   async function review(row: Row, decision: "approved" | "rejected") {
     if (lock.current) return;
-    const note = notes[`${row.claim.assignmentId}-${row.claim.category}`] || "";
+    const note = notes[rowKey(row)] || "";
     if (decision === "rejected" && !note.trim()) { setError("退回時請填写原因。"); return; }
     if (!window.confirm(decision === "approved" ?
       `确认${financeCategoryLabels[row.claim.category]}入账？仅处理此分类；請核对是否已手工录入相同費用。` : "确认退回给運転士修改？")) return;
@@ -72,13 +73,14 @@ export default function Review() {
       const response = await fetch("/api/driver-finance-review", { method: "POST",
         headers: { "Content-Type": "application/json" }, body: JSON.stringify({
           assignmentId: row.claim.assignmentId, expectedVersion: row.claim.version, decision, note,
-          category: row.claim.category,
+          category: row.claim.category, claimId: row.claim.claimId,
         }) });
       const data = await response.json();
       if (current !== generation.current) return;
       if (!response.ok) throw new Error(data.error || "审核未获确认。");
       const claim = financeClaimSchema.parse(data.claim);
-      setRows(items => items.map(item => item.claim.assignmentId === claim.assignmentId && item.claim.category === claim.category ? { ...item, claim } : item));
+      setRows(items => items.map(item => claim.claimId ? item.claim.claimId === claim.claimId ? { ...item, claim } : item :
+        item.claim.assignmentId === claim.assignmentId && item.claim.category === claim.category ? { ...item, claim } : item));
       setNotice("处理成功。");
     } catch (cause) { if (current === generation.current) { console.error("Finance review failed.", cause); setError(cause instanceof Error ? cause.message : "审核失败。"); } }
     finally { if (current === generation.current) { lock.current = false; setBusy(false); } }
@@ -127,14 +129,14 @@ export default function Review() {
       setBusy(true); setRows([]); setError(""); setReceipt(""); setNotes({}); setRevision(value => value + 1);
       setFuelRows([]);
     }}>刷新</button>
-    <p className="driver-muted">燃油費、社報／旅報立替和超時提交后直接更新关联訂単，无需重复确认。费用修改按新旧差额更新，超時小時数替换当天原值，保留記録。旧待确认申報仍可审核或由司机修改后重新提交。后台更改已入账金額后，請与司机核对再修改。運転士月工資只读，包含后台手動加减项目。</p>
+    <p className="driver-muted">社報／旅報立替须经管理员确认后入账，确认后司机不可修改，可另行提交。燃油費和超時维持原有入账流程。后台修改保留记录；運転士月工資只读，包含后台手動加减项目。</p>
     {error && <p role="alert" className="driver-error">{error}</p>}
     {notice && <p role="status" className="driver-notice">{notice}</p>}
     {busy && <p className="driver-muted">正在处理…</p>}
     {!busy && !rows.length && !fuelRows.length && <p className="driver-empty">本月暂无申報。</p>}
     {rows.map(row => {
       const totals = expenseTotals(row.claim.expenses);
-      const key = `${row.claim.assignmentId}-${row.claim.category}`;
+      const key = rowKey(row);
       return <section className="driver-card" key={key}>
         <h2>{row.date} · {row.driverName}{row.claim.historical ? " · 歴史訂単" : ""}</h2><p>{row.pickup} → {row.destination}</p>
         <h3>{financeCategoryLabels[row.claim.category]}</h3>

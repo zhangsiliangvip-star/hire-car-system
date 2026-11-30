@@ -217,6 +217,15 @@ test("production activation is explicit, project-bound, and mutually exclusive w
   ]) assert.throws(() => runtime.isDriverPwaEnabled(environment));
   assert.throws(() => runtime.isDriverPwaTestMode({ ...validEnvironment, NEXT_PUBLIC_SUPABASE_URL: production.NEXT_PUBLIC_SUPABASE_URL }));
 });
+test("local test mode only enables the exact loopback database in development", () => {
+  const local = { DRIVER_PWA_TEST_MODE: "local", NODE_ENV: "development",
+    NEXT_PUBLIC_SUPABASE_URL: "http://127.0.0.1:54321" };
+  assert.equal(runtime.isDriverPwaEnabled(local), true);
+  for (const change of [{ NODE_ENV: "production" }, { NEXT_PUBLIC_SUPABASE_URL: validEnvironment.NEXT_PUBLIC_SUPABASE_URL },
+    { NEXT_PUBLIC_SUPABASE_URL: "http://127.0.0.1:54321.example.com" },
+    { DRIVER_PWA_PRODUCTION_PROJECT: "acuhvzpsitnevfztbbtv" }])
+    assert.throws(() => runtime.isDriverPwaEnabled({ ...local, ...change }));
+});
 async function me({ enabled = true, user = { id: "self" }, authError = null,
   data = [], error = null, greetings = { globalSlogan: "Welcome", personalSlogan: "Hello" },
   greetingError = null } = {}) {

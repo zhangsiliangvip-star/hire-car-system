@@ -7,6 +7,11 @@ export function isDriverActionOrigin(request: Request, isolatedDevelopment = fal
   const origin = request.headers.get("origin");
   const internalOrigin = new URL(request.url).origin;
   if (origin === internalOrigin) return true;
+  // Next can normalize a loopback binding to localhost in request.url.
+  if (isolatedDevelopment && internalOrigin === "http://localhost:3100" &&
+    origin === "http://127.0.0.1:3100" && request.headers.get("host") === "127.0.0.1:3100") {
+    return true;
+  }
   // Next dev binds to 0.0.0.0 but the phone sends its actual LAN origin.
   return isolatedDevelopment && internalOrigin === "http://0.0.0.0:3100" &&
     ["http://172.20.10.4:3100", "http://localhost:3100", "http://127.0.0.1:3100"].some(

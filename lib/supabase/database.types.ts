@@ -199,6 +199,7 @@ export type Database = {
       admin_driver_daily_fuel: { Args: { target_month: string }; Returns: Json };
       review_driver_daily_fuel: { Args: { target_fuel: string; expected_version: number; decision: string; note: string }; Returns: Json };
       review_driver_finance: { Args: { target_assignment: string; target_category: string; expected_version: number; decision: string; note: string }; Returns: Json };
+      review_driver_advance: { Args: { target_assignment: string; target_category: string; expected_version: number; decision: string; note: string; target_claim: string }; Returns: Json };
       allocate_invoice_number: {
         Args: { p_order_id: string; p_company_id: string };
         Returns: string;
@@ -309,6 +310,10 @@ export type Database = {
         Args: { target_order: string; target_date: string };
         Returns: Json;
       };
+      staff_order_advance_export: {
+        Args: { target_order: string };
+        Returns: Json;
+      };
       staff_switch_advance_category: {
         Args: { target_order: string; target_date: string; target_claim: string;
           expected_version: number; target_category: string };
@@ -324,8 +329,22 @@ export type Database = {
           expected_version: number; target_expense: string };
         Returns: Json;
       };
+      admin_edit_advance_item: {
+        Args: { target_order: string; target_date: string; target_claim: string;
+          expected_version: number; target_expense: string; new_detail: string; new_amount: number };
+        Returns: Json;
+      };
+      admin_switch_pending_advance_item: {
+        Args: { target_order: string; target_date: string; target_claim: string;
+          expected_version: number; target_expense: string; target_category: string };
+        Returns: Json;
+      };
       admin_order_finance_pending: {
         Args: { target_month: string };
+        Returns: Json;
+      };
+      admin_advance_history: {
+        Args: { target_month: string; target_region: string | null; page_number: number };
         Returns: Json;
       };
       staff_driver_execution_status: {

@@ -3,7 +3,7 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import type { z } from "zod";
 import { createClient } from "@/lib/supabase/browser";
-import { financeCategoryLabels, financeClaimSchema } from "@/lib/driver/finance";
+import { financeCategoryLabels, financeClaimSchema, type Expense } from "@/lib/driver/finance";
 import { fuelClaimSchema } from "@/lib/driver/fuel";
 import { orderReviewDataSchema, orderReviewKey, type OrderReviewRow } from "@/lib/driver/order-review";
 import { orderReceiptDataSchema } from "@/lib/driver/order-receipts";
@@ -73,10 +73,36 @@ function PendingPhotos({ row }: { row: OrderReviewRow }) {
   </div>;
 }
 
-function ReviewDialog({ rows, name, busy, blocked, error, notice, close, review }: {
+function PendingExpenseEditor({ item, disabled, save, move }: {
+  item: Expense; disabled: boolean; save: (detail: string, amount: number) => Promise<void>; move: () => Promise<void>;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [detail, setDetail] = useState(item.detail);
+  const [amount, setAmount] = useState(String(item.amount));
+  if (!editing) return <div className="mt-1 flex justify-between gap-3 text-sm">
+    <span className="min-w-0 break-words">{item.detail}</span>
+    <span className="shrink-0">{item.amount.toLocaleString("ja-JP")} JPY</span>
+    <button type="button" className="text-blue-700" disabled={disabled} onClick={() => setEditing(true)}>修改</button>
+    <button type="button" className="text-blue-700" disabled={disabled}
+      onClick={() => void move()}>转为{item.type === "company" ? "旅报" : "社报"}</button>
+  </div>;
+  return <div className="mt-2 flex flex-wrap items-end gap-2 text-sm">
+    <label>明細<input className="ml-1 rounded border p-1" maxLength={200} disabled={disabled}
+      value={detail} onChange={event => setDetail(event.target.value)} /></label>
+    <label>金額<input className="ml-1 w-32 rounded border p-1" type="number" min="1" step="1"
+      max="99999999999999" disabled={disabled} value={amount} onChange={event => setAmount(event.target.value)} /></label>
+    <button type="button" disabled={disabled} className="text-blue-700"
+      onClick={() => void save(detail, Number(amount))}>保存修改</button>
+    <button type="button" disabled={disabled} onClick={() => { setDetail(item.detail); setAmount(String(item.amount)); setEditing(false); }}>取消</button>
+  </div>;
+}
+
+function ReviewDialog({ rows, name, busy, blocked, error, notice, close, review, edit, move }: {
   rows: OrderReviewRow[]; name: string; busy: boolean; blocked: boolean; close: () => void;
   error: string; notice: string;
   review: (row: OrderReviewRow, decision: "approved" | "rejected", note: string) => Promise<void>;
+  edit: (row: OrderReviewRow, item: Expense, detail: string, amount: number) => Promise<void>;
+  move: (row: OrderReviewRow, item: Expense) => Promise<void>;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [notes, setNotes] = useState<Record<string, string>>({});
@@ -110,13 +136,13 @@ function ReviewDialog({ rows, name, busy, blocked, error, notice, close, review 
           row.claim.category === "overtime" ? null : row.claim.expenses.reduce((total, item) => total + item.amount, 0);
         return <section key={key} className="rounded border p-3" aria-label={`${row.date} ${label(row)}待审核`}>
           <div className="flex flex-wrap justify-between gap-2 text-sm font-semibold">
-            <h3 className="min-w-0 break-words">{row.date} · {row.driverName} · {label(row)}</h3>
+            <h3 className="min-w-0 break-words">{row.date} · {row.driverName} · {label(row)}
+              {row.kind === "finance" && row.claim.historical ? " · 歴史訂単" : ""}</h3>
             <span>{amount === null && row.kind === "finance" ? `${row.claim.overtimeHours} 小時` : `${amount?.toLocaleString("ja-JP")} JPY`}</span>
           </div>
           {row.kind === "finance" && row.claim.expenses.map(item =>
-            <div key={item.id} className="mt-1 flex justify-between gap-3 text-sm">
-              <span className="min-w-0 break-words">{item.detail}</span><span className="shrink-0">{item.amount.toLocaleString("ja-JP")} JPY</span>
-            </div>)}
+            <PendingExpenseEditor key={`${item.id}-${row.claim.version}`} item={item} disabled={busy || blocked}
+              save={(detail, amount) => edit(row, item, detail, amount)} move={() => move(row, item)} />)}
           {row.kind === "finance" && row.claim.category === "overtime" &&
             <p className="mt-1 text-xs text-gray-600">批准后替换该日超時小時数，按后台单价重算金額。</p>}
           {row.kind === "fuel" && <p className="mt-1 text-xs text-gray-600">批准后追加到该訂単当天燃油費，不计運転士立替或应発工資。</p>}
@@ -198,7 +224,8 @@ export function OrderFinanceReviewProvider({ month, enabled, blocked, onApproved
     lock.current = true; setBusy(true); setError(""); setNotice("");
     try {
       const body = row.kind === "fuel" ? { fuelId: row.claim.id, expectedVersion: row.claim.version, decision, note } :
-        { assignmentId: row.claim.assignmentId, category: row.claim.category, expectedVersion: row.claim.version, decision, note };
+        { assignmentId: row.claim.assignmentId, claimId: row.claim.claimId,
+          category: row.claim.category, expectedVersion: row.claim.version, decision, note };
       const response = await fetch("/api/driver-finance-review", {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: controller.signal,
       });
@@ -209,7 +236,8 @@ export function OrderFinanceReviewProvider({ month, enabled, blocked, onApproved
       if (saved.status !== decision || saved.version !== row.claim.version + 1 ||
         saved.assignmentId !== row.claim.assignmentId ||
         (row.kind === "fuel" ? !("id" in saved) || saved.id !== row.claim.id :
-          !("category" in saved) || saved.category !== row.claim.category)) throw new Error("审核返回结果不匹配，請刷新核对。");
+          !("category" in saved) || saved.category !== row.claim.category ||
+          ("claimId" in saved && saved.claimId !== row.claim.claimId))) throw new Error("审核返回结果不匹配，請刷新核对。");
       setData(previous => previous ? { ...previous, rows: previous.rows.filter(item => orderReviewKey(item) !== orderReviewKey(row)) } : previous);
       setNotice(decision === "approved" ? "已批准入账。" : "已驳回并移出待审核区，未计入金額；記録保留，運転士可重新申報。");
       if (decision === "approved") {
@@ -228,6 +256,78 @@ export function OrderFinanceReviewProvider({ month, enabled, blocked, onApproved
       if (current === generation.current) { lock.current = false; setBusy(false); }
     }
   }
+  async function edit(row: OrderReviewRow, item: Expense, detail: string, amount: number) {
+    if (lock.current || blocked || row.kind !== "finance") return;
+    if (!row.claim.claimId || !detail.trim() || detail.trim().length > 200 ||
+      !Number.isSafeInteger(amount) || amount < 1 || amount > 99999999999999) {
+      setError("請检查明細及正整数金額，或刷新后重试。"); return;
+    }
+    const current = generation.current;
+    const controller = new AbortController();
+    writeController.current = controller;
+    lock.current = true; setBusy(true); setError(""); setNotice("");
+    try {
+      const response = await fetch("/api/order-receipts", {
+        method: "POST", headers: { "Content-Type": "application/json" }, signal: controller.signal,
+        body: JSON.stringify({ orderId: row.orderId, date: row.date, claimId: row.claim.claimId,
+          expectedVersion: row.claim.version, expenseId: item.id, action: "edit", detail: detail.trim(), amount }),
+      });
+      const result = await response.json();
+      if (current !== generation.current) return;
+      if (!response.ok) throw new Error(result.error || "修改未完成，請刷新核对。");
+      const saved = financeClaimSchema.parse(result.claim);
+      if (result.updated !== true || saved.claimId !== row.claim.claimId || saved.status !== "pending" ||
+        saved.version !== row.claim.version + 1 || saved.category !== row.claim.category)
+        throw new Error("修改结果不匹配，請刷新核对。");
+      setData(previous => previous ? { ...previous, rows: previous.rows.map(value =>
+        orderReviewKey(value) === orderReviewKey(row) && value.kind === "finance" ?
+          { ...value, claim: { ...saved, status: "pending" } } : value) } : previous);
+      setNotice("已修改待审核明细，尚未入账。");
+    } catch (cause) {
+      if (current !== generation.current) return;
+      console.error("Pending advance edit failed.", cause instanceof Error ? cause.name : "UnknownError");
+      setError(cause instanceof Error ? cause.message : "修改未完成，請刷新核对。");
+    } finally {
+      if (current === generation.current) { lock.current = false; setBusy(false); }
+    }
+  }
+  async function move(row: OrderReviewRow, item: Expense) {
+    if (lock.current || blocked || row.kind !== "finance" || row.claim.category === "overtime") return;
+    if (!row.claim.claimId) { setError("无法识别申報，請刷新后重试。"); return; }
+    if (!window.confirm(`将「${item.detail}」转为${item.type === "company" ? "旅報" : "社報"}待审核？`)) return;
+    const current = generation.current;
+    const controller = new AbortController();
+    writeController.current = controller;
+    lock.current = true; setBusy(true); setError(""); setNotice("");
+    let saved = false;
+    try {
+      const response = await fetch("/api/order-receipts", {
+        method: "POST", headers: { "Content-Type": "application/json" }, signal: controller.signal,
+        body: JSON.stringify({ orderId: row.orderId, date: row.date, claimId: row.claim.claimId,
+          expectedVersion: row.claim.version, expenseId: item.id, action: "pending-switch",
+          category: row.claim.category === "company" ? "trip" : "company" }),
+      });
+      const result = await response.json();
+      if (current !== generation.current) return;
+      if (!response.ok || result.switched !== true) throw new Error(result.error || "切换未完成，請刷新核对。");
+      saved = true;
+      const refreshed = await fetch(`/api/order-finance-review?month=${encodeURIComponent(month)}`,
+        { cache: "no-store", signal: controller.signal });
+      const data = await refreshed.json();
+      if (current !== generation.current) return;
+      if (!refreshed.ok) throw new Error("待审核列表刷新失败。");
+      setData(orderReviewDataSchema.parse(data));
+      setNotice("已切换待审核明细，尚未入账。");
+    } catch (cause) {
+      if (current !== generation.current) return;
+      console.error("Pending advance switch failed.", cause instanceof Error ? cause.name : "UnknownError");
+      if (saved) setData(null);
+      setError(saved ? "已切换，但待审核列表刷新失败，請刷新核对，勿重复操作。" :
+        cause instanceof Error ? cause.message : "切换未完成，請刷新核对。");
+    } finally {
+      if (current === generation.current) { lock.current = false; setBusy(false); }
+    }
+  }
   return <Context.Provider value={{ data: enabled ? data : { enabled: false, rows: [] }, blocked, busy,
     open: (orderId, name) => { if (!lock.current) { setSelected({ orderId, name }); setError(""); setNotice(""); } } }}>
     {enabled && data?.enabled !== false && <div className="mb-3 text-sm">
@@ -241,7 +341,7 @@ export function OrderFinanceReviewProvider({ month, enabled, blocked, onApproved
     {children}
     {selected && data?.enabled && <ReviewDialog rows={data.rows.filter(row => row.orderId === selected.orderId)}
       name={selected.name} busy={busy} blocked={blocked} error={error} notice={notice}
-      close={() => setSelected(null)} review={review} />}
+      close={() => setSelected(null)} review={review} edit={edit} move={move} />}
   </Context.Provider>;
 }
 
@@ -253,4 +353,26 @@ export function OrderFinanceReviewButton({ orderId, name }: { orderId: string; n
   return <button type="button" disabled={context.busy || context.blocked} aria-haspopup="dialog"
     className="mt-1 block text-left text-xs font-semibold text-amber-700 hover:underline disabled:cursor-default"
     onClick={() => context.open(orderId, name)}>運転士申報待审核 {count} 项</button>;
+}
+
+export function OrderFinanceReviewList({ orders }: { orders: { id: string; customer: string }[] }) {
+  const context = useContext(Context);
+  if (!context?.data?.enabled) return null;
+  const rows = context.data.rows;
+  const pendingIds = new Set(rows.map(row => row.orderId));
+  const pendingOrders = orders.filter(order => pendingIds.has(order.id));
+  if (!pendingOrders.length) return null;
+  return <section className="mb-4 rounded-lg border border-amber-200 bg-amber-50 px-5 py-4"
+    aria-label="運転士申報待审核">
+    <h3 className="text-sm font-semibold text-amber-900">運転士申報待审核</h3>
+    <p className="mt-1 text-xs text-amber-800">按申報服务月份显示当前地域的訂単，不受下方财务筛选条件影响。</p>
+    <div className="mt-2 flex flex-wrap gap-x-6 gap-y-2">
+      {pendingOrders.map(order => <div key={order.id}>
+        <span className="text-sm font-medium text-gray-900">{order.customer || "未填写"}</span>
+        <p className="text-xs text-gray-600">{[...new Set(rows
+          .filter(row => row.orderId === order.id).map(row => `${row.date} · ${row.driverName}`))].join("、")}</p>
+        <OrderFinanceReviewButton orderId={order.id} name={order.customer || "未填写"} />
+      </div>)}
+    </div>
+  </section>;
 }

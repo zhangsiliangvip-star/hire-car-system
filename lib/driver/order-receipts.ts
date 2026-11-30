@@ -24,9 +24,19 @@ export const advanceDeleteSchema = orderReceiptQuerySchema.extend({
   claimId: z.uuid(), expectedVersion: z.number().int().positive(),
   expenseId: z.uuid(), action: z.literal("delete"),
 }).strict();
+export const advanceEditSchema = orderReceiptQuerySchema.extend({
+  claimId: z.uuid(), expectedVersion: z.number().int().positive(),
+  expenseId: z.uuid(), action: z.literal("edit"),
+  detail: z.string().trim().min(1).max(200), amount: z.number().int().positive().max(99999999999999),
+}).strict();
+export const pendingAdvanceSwitchSchema = orderReceiptQuerySchema.extend({
+  claimId: z.uuid(), expectedVersion: z.number().int().positive(), expenseId: z.uuid(),
+  action: z.literal("pending-switch"), category: z.enum(["company", "trip"]),
+}).strict();
 export const orderReceiptDataSchema = z.object({
   enabled: z.boolean(),
   receipts: z.array(orderReceiptSchema.extend({ url: z.url() }).strict()),
   advances: z.array(orderAdvanceSchema).optional(),
+  canManageAdvances: z.boolean().optional(),
 }).strict();
 export const orderReceiptLabels = { company: "社報立替", trip: "旅報立替", fuel: "燃油費" };

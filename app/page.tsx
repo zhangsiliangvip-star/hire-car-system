@@ -86,12 +86,14 @@ import {
 } from "@/lib/vehicle-order";
 import { LastOperation } from "@/components/last-operation";
 import { AuditHistory } from "@/components/audit-history";
+import { AdvanceReviewHistory } from "@/components/advance-review-history";
 import { DEFAULT_VEHICLE_NAME_OPTIONS as vehicleNameOptions, MANUAL_VEHICLE_NAME, VehicleNameSelect } from "@/components/vehicle-name-select";
 import { OrderVehiclePlateSelect } from "@/components/order-vehicle-plate-select";
 import { FinanceDriverSelect } from "@/components/finance-driver-select";
 import { DriverLoginProvider, DriverMobileDialog } from "@/components/driver-login-fields";
 import { OrderReceipts } from "@/components/order-receipts";
-import { OrderFinanceReviewProvider } from "@/components/order-finance-review";
+import { OrderFinanceReviewList, OrderFinanceReviewProvider } from "@/components/order-finance-review";
+import { OrderAdvanceExportButton } from "@/components/order-advance-export";
 import { DriverExecutionBadge } from "@/components/driver-execution-badge";
 import { DriverNameLabel, OrderDriverLabels } from "@/components/driver-name-label";
 import { OperationsReports } from "@/components/operations-reports";
@@ -5600,6 +5602,7 @@ export default function Home() {
                     items: [
                       { id: "login" as const, label: "ログイン管理", icon: "login" },
                       { id: "audit" as const, label: "操作記録", icon: "audit" },
+                      { id: "advanceReviewHistory" as const, label: "立替审核記録", icon: "audit" },
                     ],
                   }]
                 : []),
@@ -5643,6 +5646,10 @@ export default function Home() {
             region={activeRegionId === ALL_REGIONS_ID ? "" : activeRegionId} />}
           {activeView === "audit" && currentProfile.role === "admin" && (
             <AuditHistory key={activeRegionId} regions={regions}
+              regionId={activeRegionId === ALL_REGIONS_ID ? "" : activeRegionId} />
+          )}
+          {activeView === "advanceReviewHistory" && currentProfile.role === "admin" && (
+            <AdvanceReviewHistory key={activeRegionId} initialMonth={financeMonth}
               regionId={activeRegionId === ALL_REGIONS_ID ? "" : activeRegionId} />
           )}
           {activeView === "login" && currentProfile?.role === "admin" && (
@@ -5955,6 +5962,7 @@ export default function Home() {
                 </>
               }
             >
+              <OrderFinanceReviewList orders={orders} />
               <div className="mb-4 grid gap-3 sm:grid-cols-3">
                 <div className="rounded-lg border border-blue-200 bg-blue-50 px-5 py-4">
                   <p className="text-sm font-semibold text-blue-800">総請求金額</p>
@@ -11148,9 +11156,12 @@ export default function Home() {
                         )}
                       </div>
                       {date === financeOrder.date && (
-                        <span className="min-w-0 text-center text-lg font-bold text-gray-900">
-                          {financeOrder.customer || "未填写"}
-                        </span>
+                        <div className="min-w-0 text-center">
+                          <span className="text-lg font-bold text-gray-900">{financeOrder.customer || "未填写"}</span>
+                          <OrderAdvanceExportButton orderId={financeOrder.id}
+                            blocked={dialogSaving || pendingSaveCount > 0 || Boolean(persistenceError) ||
+                              JSON.stringify(accountingForm) !== JSON.stringify(accountingFormBaseline)} />
+                        </div>
                       )}
                       <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm text-gray-600 md:justify-end">
                         <span>当日請求 {formatYen(dailyTotals.requestAmount)}</span>

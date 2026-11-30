@@ -131,12 +131,26 @@ export function OrderReceipts({ orderId, date, blocked = false, onChanged, onSwi
       if (printRequest.current === request) { printRequest.current = null; setPrinting(false); }
     }
   }
-  async function switchCategory(advance: NonNullable<ReceiptData["advances"]>[number], expenseId?: string, deleting = false) {
-        if (blocked || !onChanged || switchRequest.current) return;
-        if (deleting) {
-          const expense = advance.expenses?.find(item => item.id === expenseId);
-          if (!expense) return;
+  async function switchCategory(advance: NonNullable<ReceiptData["advances"]>[number], expenseId?: string,
+    action: "switch" | "delete" | "edit" = "switch") {
+        if (blocked || !onChanged || !data?.canManageAdvances || switchRequest.current) return;
+        const expense = advance.expenses?.find(item => item.id === expenseId);
+        let changes: { detail: string; amount: number } | undefined;
+        if (action !== "switch" && !expense) return;
+        if (action === "delete" && expense) {
           if (!window.confirm(`削除「${expense.detail}」¥${expense.amount.toLocaleString("ja-JP")}？该条明细和票据关联将移除，并扣回当天立替金额，保留操作记录。`)) return;
+        }
+        if (action === "edit" && expense) {
+          const detail = window.prompt("修改立替明细名称", expense.detail);
+          if (detail === null) return;
+          const amountText = window.prompt("修改金额（JPY，正整数）", String(expense.amount));
+          if (amountText === null) return;
+          const amount = Number(amountText);
+          if (!detail.trim() || detail.trim().length > 200 || !/^\d+$/.test(amountText.trim()) ||
+            !Number.isSafeInteger(amount) || amount < 1 || amount > 99999999999999) {
+            setSwitchError("請填写有效的明细名称和正整数金额。"); return;
+          }
+          changes = { detail: detail.trim(), amount };
         }
         const request = new AbortController();
         switchRequest.current = request; setSwitching(true); setSwitchNotice(""); setSwitchError("");
@@ -147,24 +161,28 @@ export function OrderReceipts({ orderId, date, blocked = false, onChanged, onSwi
             method: "POST", headers: { "Content-Type": "application/json" }, signal: request.signal,
             body: JSON.stringify({ orderId, date, claimId: advance.claimId, expectedVersion: advance.version,
               ...(expenseId ? { expenseId } : {}),
-              ...(deleting ? { action: "delete" } : { category: advance.category === "company" ? "trip" : "company" }) }),
+              ...(action === "switch" ? { category: advance.category === "company" ? "trip" : "company" } :
+                { action, ...changes }) }),
           });
           const result: unknown = await response.json();
           if (!response.ok) throw new Error(typeof result === "object" && result !== null && "error" in result &&
             typeof result.error === "string" ? result.error : "立替切换失败，請刷新核对。");
           if (typeof result !== "object" || result === null ||
-            (deleting ? !("deleted" in result) || result.deleted !== true : !("switched" in result) || result.switched !== true))
+            (action === "delete" ? !("deleted" in result) || result.deleted !== true :
+              action === "edit" ? !("updated" in result) || result.updated !== true :
+              !("switched" in result) || result.switched !== true))
             throw new Error("切换结果无效，請刷新核对。");
           saved = true;
           if (request.signal.aborted) return;
           setData(null); setChecked([]); setSelected(null);
           await onChanged(request.signal);
-          if (!request.signal.aborted) setSwitchNotice(deleting ? "已削除明细及票据关联，立替金额已扣回，订单财务已同步。" :
-            "已切换立替类别，金额和票据一起转移，订单财务已同步。");
+          if (!request.signal.aborted) setSwitchNotice(action === "delete" ? "已削除明细及票据关联，立替金额已扣回，订单财务已同步。" :
+            action === "edit" ? "已修改明细，订单财务已同步。" : "已切换立替类别，金额和票据一起转移，订单财务已同步。");
         } catch (cause) {
           if (!request.signal.aborted) {
             console.error("Advance category switch failed.", cause);
-            setSwitchError(saved ? (deleting ? "明细已削除，但订单汇总刷新失败。請刷新页面核对，勿重复操作。" :
+            setSwitchError(saved ? (action === "delete" ? "明细已削除，但订单汇总刷新失败。請刷新页面核对，勿重复操作。" :
+              action === "edit" ? "明细已修改，但订单汇总刷新失败。請刷新页面核对，勿重复操作。" :
               "类别已切换，但订单汇总刷新失败。請刷新页面核对，勿重复切换。") :
               cause instanceof Error ? cause.message : "立替切换失败，請刷新核对。");
           }
@@ -198,7 +216,10 @@ export function OrderReceipts({ orderId, date, blocked = false, onChanged, onSwi
                 <div className={styles.advanceRow} key={`${advance.claimId}-${expense?.id ?? "all"}`}>
                   <span className={styles.advanceDetail}>{expense?.detail ?? advance.detail}</span>
                   <span className={styles.advanceAmount}>¥{(expense?.amount ?? advance.amount).toLocaleString("ja-JP")}</span>
-                  <div className={styles.rowActions}>
+                  {data.canManageAdvances && <div className={styles.rowActions}>
+                  {expense && <button type="button" className={styles.smallAction}
+                    disabled={blocked || switching || printing} aria-label={`修改${expense.detail}`}
+                    onClick={() => { void switchCategory(advance, expense.id, "edit"); }}>修改</button>}
                   <button type="button" className={styles.smallAction} disabled={blocked || switching || printing}
                     aria-label={`将${expense?.detail ?? advance.detail}切换为${orderReceiptLabels[category === "company" ? "trip" : "company"]}`}
                     title={blocked ? "請先保存訂単修改后再切换" : "仅此条明细的金额及全部票据一起转移"}
@@ -207,8 +228,8 @@ export function OrderReceipts({ orderId, date, blocked = false, onChanged, onSwi
                   </button>
                   {expense && <button type="button" className={`${styles.smallAction} ${styles.deleteAction}`}
                     disabled={blocked || switching || printing} aria-label={`削除${expense.detail}`}
-                    onClick={() => { void switchCategory(advance, expense.id, true); }}>削除</button>}
-                  </div>
+                    onClick={() => { void switchCategory(advance, expense.id, "delete"); }}>削除</button>}
+                  </div>}
                 </div>))}
           </section>;
         })}

@@ -16,6 +16,10 @@ const labels = { pending: "待后台确认", approved: "已确认入账", reject
 function tripLabel(item: FinanceData["trips"][number]) {
   return item.orderName?.trim() || "未命名订单";
 }
+function editableExpenses(item: FinanceData["trips"][number] | undefined) {
+  return item?.claims.filter(claim => claim.category !== "overtime" && claim.status !== "approved")
+    .flatMap(claim => claim.expenses) ?? [];
+}
 export default function DriverFinance({ initialDate, initialAssignmentId, initialView }: {
   initialDate?: string; initialAssignmentId?: string; initialView?: "wages";
 } = {}) {
@@ -47,12 +51,13 @@ export default function DriverFinance({ initialDate, initialAssignmentId, initia
   const overtimeClaim = trip?.claims.find(item => item.category === "overtime");
   const fuelClaim = data?.fuelClaims.find(item => item.date === date);
   const advanceSections = (["company", "trip"] as const).map(category => {
-    const claim = trip?.claims.find(item => item.category === category);
-    return { category, claim };
+    const claim = trip?.claims.find(item => item.category === category && item.status !== "approved");
+    const confirmed = trip?.claims.filter(item => item.category === category && item.status === "approved") ?? [];
+    return { category, claim, confirmed };
   });
   const orderDirty = (["company", "trip"] as const).some(type =>
     JSON.stringify(expenses.filter(item => item.type === type)) !==
-    JSON.stringify(trip?.claims.find(item => item.category === type)?.expenses || [])) ||
+    JSON.stringify(trip?.claims.find(item => item.category === type && item.status !== "approved")?.expenses || [])) ||
     Number(hours || 0) !== (overtimeClaim?.overtimeHours ?? trip?.existingOvertimeHours ?? 0);
   const dirty = orderDirty ||
     Number(fuelAmount || 0) !== (fuelClaim?.amount || 0) ||
@@ -78,7 +83,7 @@ export default function DriverFinance({ initialDate, initialAssignmentId, initia
           const item = parsed.trips.find(trip => trip.assignmentId === initialTarget.current && trip.date === selectedDate.current);
           if (item) {
             setSelected(item.assignmentId);
-            setExpenses(item.claims.flatMap(claim => claim.expenses));
+            setExpenses(editableExpenses(item));
             setHours(String(item.claims.find(claim => claim.category === "overtime")?.overtimeHours ?? item.existingOvertimeHours));
           } else setError("所选财务記録不存在或当前不可修改，請返回日歴核对。");
           initialTarget.current = undefined;
@@ -135,7 +140,7 @@ export default function DriverFinance({ initialDate, initialAssignmentId, initia
   function choose(id: string) {
     if (id === selected || (orderDirty && !window.confirm("切换訂単会放弃该訂単尚未提交的明細，是否继续？"))) return;
     const item = data?.trips.find(item => item.assignmentId === id);
-    setSelected(id); setExpenses(item?.claims.flatMap(claim => claim.expenses) || []);
+    setSelected(id); setExpenses(editableExpenses(item));
     setHours(item ? String(item.claims.find(claim => claim.category === "overtime")?.overtimeHours ?? item.existingOvertimeHours) : "");
     setNotice(""); setError(""); setReceipt(""); pending.current = null;
   }
@@ -242,7 +247,8 @@ export default function DriverFinance({ initialDate, initialAssignmentId, initia
       setError("未到用車日期，暂不能申報超時。"); return;
     }
     const content = { assignmentId: trip.assignmentId, historical: trip.historical, category: targetCategory,
-      expectedVersion: trip.claims.find(item => item.category === targetCategory)?.version || 0,
+      expectedVersion: trip.claims.find(item => item.category === targetCategory &&
+        (targetCategory === "overtime" || item.status !== "approved"))?.version || 0,
       expenses: targetCategory === "overtime" ? [] : expenses.filter(item => item.type === targetCategory),
       overtimeHours: targetCategory === "overtime" ? Number(hours || 0) : 0 };
     const key = JSON.stringify(content);
@@ -261,7 +267,7 @@ export default function DriverFinance({ initialDate, initialAssignmentId, initia
       const claim = financeClaimSchema.parse(result.claim);
       setData(current => current ? { ...current, trips: current.trips.map(item =>
         item.assignmentId === claim.assignmentId ? { ...item, claims: [
-          ...item.claims.filter(value => value.category !== claim.category), claim,
+          ...item.claims.filter(value => claim.claimId ? value.claimId !== claim.claimId : value.category !== claim.category), claim,
         ] } : item) } : null);
       pending.current = null; setNotice(claim.status === "approved"
         ? `${financeCategoryLabels[claim.category]}已保存并更新訂単当天财务；其他分类可继续填写。`
@@ -276,7 +282,9 @@ export default function DriverFinance({ initialDate, initialAssignmentId, initia
   }
   const dayTrips = data?.trips.filter(item => item.date === date) || [];
   const fuelTrips = dayTrips.filter(item => !item.historical && item.date <= today);
-  const dayTotals = expenseTotals(dayTrips.flatMap(item => item.assignmentId === selected ? expenses : item.claims.flatMap(claim => claim.expenses)));
+  const dayTotals = expenseTotals(dayTrips.flatMap(item => item.assignmentId === selected ?
+    [...expenses, ...item.claims.filter(claim => claim.status === "approved").flatMap(claim => claim.expenses)] :
+    item.claims.flatMap(claim => claim.expenses)));
   const wages = data?.wages.reduce((total, row) => ({
     base: total.base + row.base, bonus: total.bonus + row.bonus,
     overtime: total.overtime + row.overtime, advances: total.advances + row.advances,
@@ -312,12 +320,20 @@ export default function DriverFinance({ initialDate, initialAssignmentId, initia
           <option key={item.assignmentId} value={item.assignmentId}>{tripLabel(item)}</option>)}
       </select></label>
       {!dayTrips.length && <p className="driver-empty">当天暂无本人可申報的行程。</p>}
-      {trip && advanceSections.map(({ category, claim }) =>
+      {trip && advanceSections.map(({ category, claim, confirmed }) =>
         <section className="driver-card" key={category} aria-label={financeCategoryLabels[category]}>
         <h2>{financeCategoryLabels[category]}{trip.historical ? " · 历史訂単" : ""}</h2>
         <p className="driver-muted">{category === "company" ? "此费用无需向发单方请求" : "此费用需要向发单方额外请求"}</p>
         {claim && <p className="driver-muted">{labels[claim.status]} {claim.reviewNote}</p>}
-        {claim && <p className="driver-muted">可修改后重新保存；清空本分类明細可撤销该分类已申報金額。</p>}
+        {confirmed.map(approved => <div key={approved.claimId ?? `${approved.category}-${approved.submittedAt}`}>
+          <p className="driver-muted">已确认入账，司机不可修改。 {approved.reviewNote}</p>
+          {approved.expenses.map(item => <div key={item.id}>
+            <div className="driver-row"><span>{item.detail}</span><strong>{yen(item.amount)}</strong></div>
+            {item.receipts.map((path, index) => <button key={`${path}-${index}`} className="driver-link" type="button"
+              value={path} onClick={handleAdvanceReceipt}>查看票据 {index + 1}　</button>)}
+          </div>)}
+        </div>)}
+        {claim && <p className="driver-muted">确认前可修改后重新提交；尚未计入訂単财务。</p>}
         <fieldset disabled={busy} className="finance-fields">
           <button className="driver-link" type="button" onClick={() => setExpenses(items => [...items,
             { id: createDriverRequestId(), type: category, detail: "", amount: 0, receipts: [] }])}

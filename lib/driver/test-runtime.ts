@@ -3,6 +3,13 @@ export function isDriverPwaTestMode(
 ) {
   const project = environment.DRIVER_PWA_TEST_MODE;
   if (!project) return false;
+  if (project === "local") {
+    if (environment.NODE_ENV !== "development" ||
+      environment.NEXT_PUBLIC_SUPABASE_URL !== "http://127.0.0.1:54321") {
+      throw new Error("Driver local test mode requires the local development database.");
+    }
+    return true;
+  }
   if (
     project !== "zsipqwipauzgbqvppwjf" ||
     environment.NEXT_PUBLIC_SUPABASE_URL !==

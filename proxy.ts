@@ -6,16 +6,6 @@ import { isDriverPath, isDriverPwaEnabled } from "@/lib/driver/test-runtime";
 import { sessionCookieName } from "@/lib/supabase/session";
 
 export async function proxy(request: NextRequest) {
-  if (process.env.NODE_ENV === "production") {
-    const headers = { "Cache-Control": "no-store, max-age=0", "Retry-After": "3600" };
-    if (request.nextUrl.pathname.startsWith("/api/")) {
-      return NextResponse.json({ error: "系统维护中，请稍后再试。" }, { status: 503, headers });
-    }
-    return new NextResponse(
-      `<!doctype html><html lang="zh"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>系统维护中</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#f4f7fb;color:#18324a;font-family:system-ui,sans-serif}main{max-width:34rem;margin:1.5rem;padding:2rem;border-radius:1rem;background:white;box-shadow:0 10px 30px #18324a1a}h1{font-size:1.5rem}p{line-height:1.7}</style></head><body><main><h1>系统维护中</h1><p>系统正在更新，请暂时不要使用。维护完成后请刷新页面。</p><p>システムメンテナンス中です。完了後にページを再読み込みしてください。</p></main></body></html>`,
-      { status: 503, headers: { ...headers, "Content-Type": "text/html; charset=utf-8" } },
-    );
-  }
   if (process.env.NODE_ENV === "development" && request.nextUrl.pathname === "/_next/hmr") {
     return NextResponse.next();
   }
@@ -128,5 +118,7 @@ function safeNextPath(value: string | null) {
 }
 
 export const config = {
-  matcher: "/:path*",
+  matcher: [
+    "/((?!_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)",
+  ],
 };
