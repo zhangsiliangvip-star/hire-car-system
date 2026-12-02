@@ -16,7 +16,7 @@ const ids = Array.from({ length: 20 }, (_, i) => `00000000-0000-4000-8000-${Stri
 const [driver, region, order, assignment, link, otherOrder, otherAssignment, expenseId] = ids;
 const date = "2026-10-01";
 
-async function fixture(t, { reviewWorkflow = false, serviceDate = date } = {}) {
+async function fixture(t, { reviewWorkflow = false, reviewFix = true, serviceDate = date } = {}) {
   const date = serviceDate;
   const db = new PGlite();
   t.after(() => db.close());
@@ -92,7 +92,7 @@ async function fixture(t, { reviewWorkflow = false, serviceDate = date } = {}) {
   await db.exec(read("20261212000000_driver_finance_order_names"));
   await db.exec(read("20261216000000_staff_advance_conflict_codes"));
   if (reviewWorkflow) {
-    await db.exec(definition(historical, "review_driver_finance").replace("a.status<>'completed'", "a.status='revoked'"));
+    await db.exec(definition(historical, "review_driver_finance"));
     await db.exec(read("20261218000000_advance_review_submissions"));
     await db.exec(read("20261219000000_admin_advance_edit"));
     await db.exec(`alter table public.orders add column customer text not null default 'Test order',
@@ -102,6 +102,7 @@ async function fixture(t, { reviewWorkflow = false, serviceDate = date } = {}) {
     await db.exec(read("20261221000000_pending_advance_switch"));
     await db.exec(read("20261217000000_admin_advance_permissions"));
     await db.exec(read("20261222000000_advance_multi_claim_safety"));
+    if (reviewFix) await db.exec(read("20270107000000_advance_review_active_assignments"));
     await db.exec("create or replace function public.is_admin() returns boolean language sql as $$select true$$");
   }
   let sequence = 100;
@@ -334,6 +335,46 @@ test("admin advance transactions verify previews and recompute totals including 
   assert.equal((await day()).driverAdvanceCompanyReport,470);
   await db.exec("create or replace function public.is_admin() returns boolean language sql as $$select false$$");
   await assert.rejects(mutate("add","manual",null,ids[12],null,"company","Denied",10,[],await state()), /Admin required/);
+});
+
+test("advance review accepts active trip statuses and preserves booking safeguards", async t => {
+  const { db, scalar, day, advance } = await fixture(t, { reviewWorkflow: true, reviewFix: false });
+  let claim = await advance({ amount: 10 });
+  const approve = current => scalar("select public.review_driver_advance($1,$2,$3,'approved','',$4) as value",
+    [assignment, current.category, current.version, current.claimId]);
+  await assert.rejects(approve(claim), /Trip changed/);
+  assert.equal((await day()).driverAdvanceCompanyReport, 100);
+  await db.exec(read("20270107000000_advance_review_active_assignments"));
+
+  for (const [index, status] of ["assigned", "acknowledged", "en_route", "arrived", "in_service", "completed"].entries()) {
+    await db.query("update public.driver_assignments set status=$1 where id=$2", [status, assignment]);
+    if (index > 0) claim = await advance({ amount: 10 });
+    assert.equal((await approve(claim)).status, "approved", status);
+    assert.equal((await day()).driverAdvanceCompanyReport, 110 + index * 10);
+  }
+
+  await db.query("update public.driver_assignments set status='assigned' where id=$1", [assignment]);
+  const tripClaim = await advance({ category: "trip", amount: 25 });
+  assert.equal((await approve(tripClaim)).status, "approved");
+  assert.equal((await day()).driverAdvanceTripReport, 225);
+
+  claim = await advance({ amount: 10 });
+  const before = await day();
+  await db.query("update public.driver_assignments set status='revoked' where id=$1", [assignment]);
+  await assert.rejects(approve(claim), /Trip changed/);
+  await db.query("update public.driver_assignments set status='assigned' where id=$1", [assignment]);
+  await db.query("update public.orders set status='キャンセル' where id=$1", [order]);
+  await assert.rejects(approve(claim), /Trip changed/);
+  await db.query("update public.orders set status='予約',driver='Other Driver' where id=$1", [order]);
+  await assert.rejects(approve(claim), /Category finance\/driver changed/);
+  await db.query("update public.orders set driver='Test Driver',finance_by_date=jsonb_set(finance_by_date,$2,'999') where id=$1",
+    [order, [date, "driverAdvanceCompanyReport"]]);
+  await assert.rejects(approve(claim), /Category finance\/driver changed/);
+  await db.query("update public.orders set finance_by_date=jsonb_set(finance_by_date,$2,to_jsonb($3::numeric)) where id=$1",
+    [order, [date, "driverAdvanceCompanyReport"], before.driverAdvanceCompanyReport]);
+  await assert.rejects(approve({ ...claim, version: claim.version - 1 }), /Pending category changed/);
+  assert.deepEqual(await day(), before);
+  assert.equal(await scalar("select status as value from public.driver_finance_claims where claim_id=$1", [claim.claimId]), "pending");
 });
 
 test("advance submissions await review and allow a new submission after approval", async t => {
