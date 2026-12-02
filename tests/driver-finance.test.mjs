@@ -24,7 +24,7 @@ function load(relative, mocks = {}, globals = {}) {
           React.createElement("img", { src: receipt.url, alt: receipt.detail })) } :
       name === "@/app/driver/navigation" ? load("app/driver/navigation.tsx", mocks, globals) :
       name.endsWith(".css") ? {} : require(name),
-    Request, Response, Headers, URL, Date, Intl, process, console: { error() {} }, ...globals,
+    Request, Response, Headers, URL, Date, Intl, process, console: { error() {}, warn() {} }, ...globals,
   });
   return compiled.exports;
 }
@@ -61,8 +61,8 @@ const data = { fuelClaims: [], trips: [{ assignmentId: id, date: "2026-10-27", o
 const command = { assignmentId: id, category: "company", expectedVersion: 0, requestId: id, expenses: [expense], overtimeHours: 0 };
 const fuelClaim = { id, assignmentId: id, date: "2026-10-27", version: 1, status: "pending",
   amount: 6000, receipts: [], reviewNote: "" };
-const fuelCommand = { assignmentId: id, date: "2026-10-27", expectedVersion: 0, requestId: id,
-  amount: 6000, receipts: [] };
+const fuelCommand = { assignmentId: id, fuelId: null, date: "2026-10-27", expectedVersion: 0, requestId: id,
+  amount: 6000, receipts: [`${id}/2026-10-27/${id}.jpg`] };
 
 test("driver and staff receipt links use the shared popup instead of bottom-of-page image cards", () => {
   for (const relative of ["app/driver/finance/finance.tsx", "app/driver-finance-review/review.tsx"]) {
@@ -121,7 +121,7 @@ test("finance validates yen, decimal hours, strict ownership, receipt counts and
 test("daily fuel validates linked order, integer cost and private photo paths", () => {
   assert.equal(fuel.fuelSubmissionSchema.safeParse(fuelCommand).success, true);
   for (const patch of [{ assignmentId: "" }, { amount: 0 }, { amount: 1.5 }, { amount: 100000000000000 },
-    { date: "2026-02-30" }, { driverId: id }, { receipts: ["https://external.invalid/x.jpg"] },
+    { date: "2026-02-30" }, { driverId: id }, { receipts: [] }, { receipts: ["https://external.invalid/x.jpg"] },
     { receipts: Array(6).fill(`${id}/2026-10-27/${id}.jpg`) }])
     assert.equal(fuel.fuelSubmissionSchema.safeParse({ ...fuelCommand, ...patch }).success, false);
 });
@@ -142,12 +142,19 @@ test("daily fuel API protects identity, origin, size, payload and version", asyn
   assert.equal(response.status, 200);
   assert.match(response.headers.get("Cache-Control"), /no-store/);
   assert.deepEqual(await response.json(), { claim: fuelClaim });
-  assert.deepEqual(JSON.parse(JSON.stringify(h.calls)), [{ name: "submit_driver_daily_fuel", args: {
-    target_date: fuelCommand.date, target_assignment: id, expected_version: 0, target_request: id,
-    amount: 6000, receipts: [],
+  assert.deepEqual(JSON.parse(JSON.stringify(h.calls)), [{ name: "submit_driver_fuel_item", args: {
+    target_date: fuelCommand.date, target_assignment: id, target_fuel: null, expected_version: 0, target_request: id,
+    amount: 6000, receipts: fuelCommand.receipts,
   } }]);
   for (const [code, status] of [["42501", 403], ["40001", 409], ["22023", 422], ["XX000", 503]])
     assert.equal((await handler({ dailyFuel: true, error: { code } }).POST(request(fuelCommand))).status, status);
+});
+test("fuel account conflicts tell the driver the submission was not booked", async () => {
+  const h = handler({ dailyFuel: true,
+    error: { code: "PT409", message: "Fuel account needs staff reconciliation" } });
+  const response = await h.POST(request(fuelCommand));
+  assert.equal(response.status, 409);
+  assert.match((await response.json()).error, /燃油账目需要管理员核对，本次未入账/);
 });
 test("daily fuel approval uses separate fuel ID and never the advance RPC", async () => {
   const command = { fuelId: id, expectedVersion: 1, decision: "approved", note: "" };
@@ -245,7 +252,8 @@ test("review forwards strict decision and version, requires reason on rejection"
   }
   assert.equal((await handler({ admin: true, error: { code: "40001" } }).POST(request(decision))).status, 409);
 });
-function renderFinance({ status = null, withEffects = false, fetch: fetchMock, view = "claims", confirm = () => true,
+function renderFinance({ status = null, withEffects = false, fetch: fetchMock, view = "claims", confirm = () => true, today = "2026-10-27",
+  logger = { error() {}, warn() {} },
   refresh = () => Response.json(data) } = {}) {
   const selectedClaim = status ? { ...claim, status } : null;
   const states = ["2026-10", "2026-10-27", { ...data, trips: [
@@ -269,7 +277,10 @@ function renderFinance({ status = null, withEffects = false, fetch: fetchMock, v
         return [states[i], next => { states[i] = typeof next === "function" ? next(states[i]) : next; }]; } },
     "react/jsx-runtime": { ...runtime, jsx: jsx(runtime.jsx), jsxs: jsx(runtime.jsxs) },
     "next/link": { default: ({ children, ...props }) => React.createElement("a", props, children) },
-    "@/lib/driver/orders": { createDriverRequestId: () => id, japanDate: () => "2026-10-27" },
+    "@/lib/driver/orders": { createDriverRequestId: () => id,
+      japanDate: (_offset = 0, date) => date ? new Intl.DateTimeFormat("sv-SE", {
+        timeZone: "Asia/Tokyo", year: "numeric", month: "2-digit", day: "2-digit",
+      }).format(date) : today },
     "@/lib/driver/finance": finance,
     "@/lib/driver/fuel": fuel,
     "@/lib/supabase/browser": { createClient: () => ({ auth: {
@@ -279,7 +290,7 @@ function renderFinance({ status = null, withEffects = false, fetch: fetchMock, v
       uploads.push({ bucket, path, file, options }); return { error: null };
     } }) } }) },
   }, { fetch: (url, init) => init?.method === "POST" || withEffects ? fetchMock(url, init) : refresh(url, init), AbortController,
-    document,
+    document, console: logger,
     window: { confirm }, location: { replace() {} } }).default;
   function render() {
     cursor = 0; refCursor = 0; buttons.length = 0; inputs.length = 0;
@@ -288,6 +299,23 @@ function renderFinance({ status = null, withEffects = false, fetch: fetchMock, v
   const html = render();
   return { html, states, effects, events, buttons, inputs, document, uploads, render };
 }
+
+function useEligibleFuel(h) {
+  h.states[1] = "2026-12-01";
+  h.states[2].trips = h.states[2].trips.map(trip => ({ ...trip, date: "2026-12-01" }));
+  h.states[2].fuelClaims = h.states[2].fuelClaims.map(claim => ({ ...claim, date: "2026-12-01" }));
+}
+
+test("fuel entry starts with service dates on 2026-12-01", () => {
+  const h = renderFinance({ today: "2026-12-27" });
+  h.states[1] = "2026-11-30";
+  h.states[2].trips[0].date = "2026-11-30";
+  assert.match(h.render(), /2026年12月1日前用車的燃油費請联系管理员处理/);
+  assert.equal(h.buttons.some(button => button.children === "＋添加燃油費"), false);
+  useEligibleFuel(h);
+  h.render();
+  assert.equal(h.buttons.find(button => button.children === "＋添加燃油費").disabled, false);
+});
 
 test("history finance link loads the selected date and existing claim for editing", async () => {
   for (const available of [true, false]) {
@@ -318,7 +346,7 @@ test("history finance link loads the selected date and existing claim for editin
     const html = renderToStaticMarkup(render());
     assert.equal(requested, "/api/driver/finance?month=2026-10");
     assert.equal(states[1], "2026-10-27");
-    assert.equal(states[13], "6000");
+    assert.equal(states[13], "");
     if (available) {
       assert.equal(states[3], id);
       assert.match(html, /value="Parking"/);
@@ -340,8 +368,10 @@ test("driver receipt URL opens a popup without adding a bottom card or discardin
 });
 
 test("receipt uploads show a single Japanese picker label while keeping native multi-file inputs", () => {
-  const h = renderFinance();
-  const pickers = h.html.match(/<span class="finance-file-picker">[\s\S]*?<\/span><\/label>/g) ?? [];
+  const h = renderFinance({ today: "2026-12-27" });
+  useEligibleFuel(h);
+  h.states[16] = true;
+  const pickers = h.render().match(/<span class="finance-file-picker">[\s\S]*?<\/span><\/label>/g) ?? [];
   assert.equal(pickers.length, 2);
   for (const picker of pickers) {
     assert.equal((picker.match(/ファイルを選択/g) ?? []).length, 1);
@@ -395,20 +425,19 @@ test("order selectors show order names and use a readable fallback when all labe
 
 test("future orders allow advance prefill but block overtime and fuel submissions", () => {
   const calls = [];
-  const h = renderFinance({ fetch: async (_url, init) => {
+  const h = renderFinance({ today: "2026-12-27", fetch: async (_url, init) => {
     calls.push(JSON.parse(init.body));
     return Response.json({ claim });
   } });
-  h.states[1] = "2026-10-28";
-  for (const trip of h.states[2].trips) trip.date = "2026-10-28";
+  h.states[1] = "2026-12-28";
+  for (const trip of h.states[2].trips) trip.date = "2026-12-28";
   const html = h.render();
   assert.doesNotMatch(html, /本人有效行程可申報/);
   assert.match(html, /未到用車日期，暂不能申報燃油費/);
   assert.equal(h.buttons.find(button => button.children === "保存社報立替并提交").disabled, false);
   assert.equal(h.buttons.find(button => button.children === "保存超時并提交").disabled, true);
-  assert.equal(h.buttons.find(button => button.children === "保存燃油費并提交").disabled, true);
+  assert.equal(h.buttons.find(button => button.children === "＋添加燃油費").disabled, true);
   h.buttons.find(button => button.children === "保存超時并提交").onClick();
-  h.buttons.find(button => button.children === "保存燃油費并提交").onClick();
   assert.deepEqual(calls, []);
 });
 
@@ -433,7 +462,7 @@ test("driver fuel and advance submissions immediately expose approved posting", 
   assert.doesNotMatch(h.html, /本人有效行程可申報/);
 });
 
-test("daily fuel card omits explanation and overtime submission remains editable after direct posting", async () => {
+test("daily fuel card starts empty and overtime remains editable after direct posting", async () => {
   const h = renderFinance({ fetch: async (_url, init) => {
     const body = JSON.parse(init.body);
     assert.equal(body.category, "overtime");
@@ -441,7 +470,7 @@ test("daily fuel card omits explanation and overtime submission remains editable
       overtimeHours: body.overtimeHours, status: "approved", version: 2 } });
   } });
   const card = h.html.split("<h2>当日燃油費</h2>")[1].split("</section>")[0];
-  assert.ok(card.startsWith('<fieldset'));
+  assert.match(card, /此訂単尚无燃油費申報/);
   assert.doesNotMatch(card, /公司支付／油卡|更换訂単会|請勿重复手工录入/);
   h.buttons.find(button => button.children === "保存超時并提交").onClick();
   await new Promise(resolve => setImmediate(resolve));
@@ -472,7 +501,7 @@ test("historical claims show their source, submit with the history flag and excl
   h.states[2].trips[0].historical = true;
   const html = h.render();
   assert.match(html, /历史訂単/);
-  assert.equal(h.buttons.find(button => button.children === "保存燃油費并提交").disabled, true);
+  assert.equal(h.buttons.some(button => button.children === "＋添加燃油費"), false);
   h.buttons.find(button => button.children === "保存社報立替并提交")
     .onClick({ currentTarget: { value: "company" } });
   await new Promise(resolve => setImmediate(resolve));
@@ -524,7 +553,7 @@ test("today shortcut on the selected day preserves unsaved fields without confir
   h.render(); h.buttons.find(button => button.children === "当日").onClick();
   assert.equal(h.states[4][0].amount, 1500); assert.equal(h.states[13], "6000"); assert.equal(h.states[15], id);
 });
-test("finance effect fetches initial data and restores the selected day's fuel", async () => {
+test("finance effect fetches initial data without opening a fuel draft", async () => {
   const urls = [];
   const h = renderFinance({ withEffects: true, fetch: async url => {
     urls.push(url); return Response.json({ ...data, fuelClaims: [fuelClaim] });
@@ -532,17 +561,18 @@ test("finance effect fetches initial data and restores the selected day's fuel",
   const cleanup = h.effects[0]();
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(urls, ["/api/driver/finance?month=2026-10"]);
-  assert.equal(h.states[13], "6000"); assert.equal(h.states[15], id);
+  assert.equal(h.states[13], ""); assert.equal(h.states[15], "");
+  assert.equal(h.states[2].fuelClaims[0].amount, 6000);
   assert.equal(h.states[7], false);
   cleanup();
 });
-test("fuel remains daily when changing orders and does not enter advance/payable totals", async () => {
+test("fuel is linked to the selected order and does not enter advance/payable totals", async () => {
   const calls = [];
-  const h = renderFinance({ fetch: async (_url, init) => {
-    calls.push(JSON.parse(init.body)); return Response.json({ claim: fuelClaim });
+  const h = renderFinance({ today: "2026-12-27", fetch: async (_url, init) => {
+    calls.push(JSON.parse(init.body)); return Response.json({ claim: { ...fuelClaim, date: "2026-12-01" } });
   } });
-  // Appended fuel draft state: amount, receipts, and explicitly chosen order.
-  h.states[13] = "6000"; h.states[14] = []; h.states[15] = id;
+  useEligibleFuel(h);
+  h.states[13] = "6000"; h.states[14] = fuelCommand.receipts; h.states[16] = true;
   const html = h.render();
   assert.ok(html.indexOf("当日燃油費") > html.indexOf("超時申報"));
   assert.ok(html.indexOf("運転士立替汇総") > html.indexOf("当日燃油費"));
@@ -553,10 +583,73 @@ test("fuel remains daily when changing orders and does not enter advance/payable
   assert.equal(h.states[2].fuelClaims.length, 1);
   h.states[3] = id.replace(/1$/, "2");
   h.render();
-  assert.equal(h.states[15], id);
-  assert.equal(h.buttons.some(button => button.children === "保存燃油費并提交"), true);
+  assert.equal(h.buttons.some(button => button.children === "保存燃油費并提交"), false);
   h.buttons.find(button => button.children === "月工資").onClick();
   assert.match(h.render(), /<span>应発金額<\/span><strong>¥14,500<\/strong>/);
+});
+test("fuel is hidden until an order is selected and displays each submitted item with the Japan-day edit limit", () => {
+  const h = renderFinance({ today: "2026-12-27" });
+  useEligibleFuel(h);
+  h.states[3] = "";
+  assert.doesNotMatch(h.render(), /当日燃油費/);
+  h.states[3] = id;
+  h.states[2].fuelClaims = [
+    { ...fuelClaim, date: "2026-12-01", status: "approved", firstSubmittedAt: "2026-12-26T15:00:00Z", amount: 1200 },
+    { ...fuelClaim, date: "2026-12-01", id: id.replace(/1$/, "3"), status: "approved", firstSubmittedAt: "2026-12-26T14:59:59Z", amount: 2300 },
+    { ...fuelClaim, date: "2026-12-01", id: id.replace(/1$/, "4"), assignmentId: id.replace(/1$/, "2"), amount: 9999 },
+  ];
+  const html = h.render();
+  assert.match(html, /¥1,200/);
+  assert.match(html, /¥2,300/);
+  assert.doesNotMatch(html, /¥9,999/);
+  assert.equal(h.buttons.filter(button => button.children === "修改此笔燃油費（日本时间提交当日内）").length, 1);
+  assert.match(html, /修改期限已过或首次提交时间无法确认/);
+  assert.match(html, /提交结果不明确时/);
+});
+test("uncertain fuel submission warns against duplicate entry and retries the same request", async () => {
+  const requests = [];
+  const h = renderFinance({ today: "2026-12-27", fetch: async (_url, init) => {
+    requests.push(JSON.parse(init.body));
+    throw new TypeError("Failed to fetch");
+  } });
+  useEligibleFuel(h);
+  h.states[13] = "1500"; h.states[14] = fuelCommand.receipts; h.states[16] = true;
+  h.render();
+  h.buttons.find(button => button.children === "保存燃油費并提交").onClick();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(h.states[8], /提交结果未确认.*避免重新录入/);
+  h.render();
+  h.buttons.find(button => button.children === "保存燃油費并提交").onClick();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(requests.length, 2);
+  assert.equal(requests[0].requestId, requests[1].requestId);
+});
+test("expected fuel conflicts remain visible without raising a browser console error", async () => {
+  const errors = [];
+  const h = renderFinance({ today: "2026-12-27", logger: { error: (...args) => errors.push(args), warn() {} },
+    fetch: async () => Response.json({ error: "此訂単的燃油账目需要管理员核对，本次未入账。" }, { status: 409 }) });
+  useEligibleFuel(h);
+  h.states[13] = "1500"; h.states[14] = fuelCommand.receipts; h.states[16] = true;
+  h.render();
+  h.buttons.find(button => button.children === "保存燃油費并提交").onClick();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(h.states[8], /燃油账目需要管理员核对，本次未入账/);
+  assert.equal(h.states[13], "1500");
+  assert.deepEqual(errors, []);
+});
+test("advance entries distinguish submitted review states from new unsent drafts", () => {
+  for (const status of ["pending", "rejected"]) {
+    const h = renderFinance({ status });
+    h.states[4].push({ ...expense, id: id.replace(/1$/, "3"), detail: "New draft" });
+    const html = h.render();
+    assert.match(html, new RegExp(`finance-status-${status}`));
+    assert.match(html, status === "pending" ? /待后台确认/ : /已退回/);
+    assert.match(html, /未提交/);
+  }
+  const h = renderFinance({ status: "approved" });
+  const html = h.render();
+  assert.match(html, /finance-status-approved/);
+  assert.ok(html.indexOf("finance-status-approved") < html.indexOf("＋添加社報立替明細"));
 });
 test("expense detail and amount share a compact left-to-right row", () => {
   const { html } = renderFinance();
@@ -574,7 +667,7 @@ test("advance categories render as separate simultaneous cards with their own en
   h.buttons.find(button => Array.isArray(button.children) && button.children.join("") === "＋添加旅報立替明細").onClick();
   assert.equal(h.states[4][1].type, "trip");
   h.render();
-  assert.equal(h.inputs.filter(input => input.type === "file").length, 3);
+  assert.equal(h.inputs.filter(input => input.type === "file").length, 2);
   assert.ok(h.render().includes('value="Parking"'));
 });
 test("monthly wages separate bonus and overtime and include booked advances exactly once in payable totals", () => {
@@ -660,7 +753,7 @@ test("pending, approved and rejected claims remain editable with save and receip
   for (const status of ["pending", "approved", "rejected"]) {
     const { html } = renderFinance({ status });
     assert.equal(html.includes('<fieldset disabled=""'), false);
-    for (const label of ["保存社報立替并提交", "保存旅報立替并提交", "保存超時并提交", "保存燃油費并提交", "削除此明細"]) {
+    for (const label of ["保存社報立替并提交", "保存旅報立替并提交", "保存超時并提交", "削除此明細"]) {
       assert.ok(html.includes(label), `${status}: ${label}`);
     }
   }
@@ -669,7 +762,7 @@ test("pending, approved and rejected claims remain editable with save and receip
 test("correction schemas permit clearing existing advances/fuel but not empty initial submissions", () => {
   assert.equal(finance.financeSubmissionSchema.safeParse({ ...command, expectedVersion: 2, expenses: [] }).success, true);
   assert.equal(finance.financeSubmissionSchema.safeParse({ ...command, expenses: [] }).success, false);
-  assert.equal(fuel.fuelSubmissionSchema.safeParse({ ...fuelCommand, expectedVersion: 2, amount: 0 }).success, true);
+  assert.equal(fuel.fuelSubmissionSchema.safeParse({ ...fuelCommand, fuelId: id, expectedVersion: 2, amount: 0 }).success, true);
   assert.equal(fuel.fuelSubmissionSchema.safeParse({ ...fuelCommand, amount: 0 }).success, false);
   assert.equal(fuel.fuelClaimSchema.safeParse({ ...fuelClaim, amount: 0 }).success, true);
 });
@@ -748,13 +841,16 @@ test("receipt upload enforces five photos and 5MB, preserves the file selection 
   }
 });
 test("fuel photos upload to a private daily path rather than an advance/order path", async () => {
-  const h = renderFinance();
+  const h = renderFinance({ today: "2026-12-27" });
+  useEligibleFuel(h);
+  h.states[16] = true;
+  h.render();
   const fileInputs = h.inputs.filter(input => input.type === "file");
   fileInputs.at(-1).onChange({ target: { files: [{ type: "image/jpeg", size: 100 }], value: "fake" } });
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(h.uploads.length, 1);
   assert.equal(h.uploads[0].bucket, "driver-fuel-receipts");
-  assert.ok(h.uploads[0].path.startsWith(`${id}/2026-10-27/`));
+  assert.ok(h.uploads[0].path.startsWith(`${id}/2026-12-01/`));
   assert.equal(h.states[14].length, 1);
 });
 test("late finance submit cannot repopulate private state after page hides", async () => {

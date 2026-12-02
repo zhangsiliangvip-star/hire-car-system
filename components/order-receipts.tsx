@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { z } from "zod";
 import { createClient } from "@/lib/supabase/browser";
+import { createDriverRequestId } from "@/lib/driver/orders";
 import { orderReceiptDataSchema, orderReceiptLabels } from "@/lib/driver/order-receipts";
 import { buildOrderReceiptPrintHtml } from "@/lib/order-receipt-print";
 import { printA4Html } from "@/lib/print-a4";
@@ -57,6 +58,11 @@ export function OrderReceipts({ orderId, date, blocked = false, onChanged, onSwi
   const [switching, setSwitching] = useState(false);
   const [switchNotice, setSwitchNotice] = useState("");
   const [switchError, setSwitchError] = useState("");
+  const [adding, setAdding] = useState<"company" | "trip" | null>(null);
+  const [newDetail, setNewDetail] = useState("");
+  const [newAmount, setNewAmount] = useState("");
+  const [newFiles, setNewFiles] = useState<File[]>([]);
+  const draftId = useRef<string | null>(null);
   const switchBusyCallback = useRef(onSwitching);
   useEffect(() => {
     let active = true;
@@ -131,60 +137,107 @@ export function OrderReceipts({ orderId, date, blocked = false, onChanged, onSwi
       if (printRequest.current === request) { printRequest.current = null; setPrinting(false); }
     }
   }
-  async function switchCategory(advance: NonNullable<ReceiptData["advances"]>[number], expenseId?: string,
-    action: "switch" | "delete" | "edit" = "switch") {
-        if (blocked || !onChanged || !data?.canManageAdvances || switchRequest.current) return;
-        const expense = advance.expenses?.find(item => item.id === expenseId);
-        let changes: { detail: string; amount: number } | undefined;
-        if (action !== "switch" && !expense) return;
-        if (action === "delete" && expense) {
-          if (!window.confirm(`削除「${expense.detail}」¥${expense.amount.toLocaleString("ja-JP")}？该条明细和票据关联将移除，并扣回当天立替金额，保留操作记录。`)) return;
-        }
-        if (action === "edit" && expense) {
-          const detail = window.prompt("修改立替明细名称", expense.detail);
-          if (detail === null) return;
-          const amountText = window.prompt("修改金额（JPY，正整数）", String(expense.amount));
+  async function reconcile(action: "add" | "switch" | "delete" | "edit",
+    advance?: NonNullable<ReceiptData["advances"]>[number], expenseId?: string) {
+        if (blocked || !onChanged || !data?.canManageAdvances || !data.state || switchRequest.current) return;
+        const expense = advance?.expenses?.find(item => item.id === expenseId);
+        if (action !== "add" && (!advance || !expense || advance.legacyUnverified)) return;
+        let detail: string | null = null;
+        let amount: number | null = null;
+        const category: "company" | "trip" | null = action === "add" ? adding :
+          action === "switch" && advance ? (advance.category === "company" ? "trip" : "company") : null;
+        if (action === "add" || action === "edit") {
+          const detailText = action === "add" ? newDetail : window.prompt("修改立替明细名称", expense!.detail);
+          if (detailText === null) return;
+          const amountText = action === "add" ? newAmount : window.prompt("修改金额（JPY，正整数）", String(expense!.amount));
           if (amountText === null) return;
-          const amount = Number(amountText);
-          if (!detail.trim() || detail.trim().length > 200 || !/^\d+$/.test(amountText.trim()) ||
+          amount = Number(amountText);
+          if (!detailText.trim() || detailText.trim().length > 200 || !/^\d+$/.test(amountText.trim()) ||
             !Number.isSafeInteger(amount) || amount < 1 || amount > 99999999999999) {
             setSwitchError("請填写有效的明细名称和正整数金额。"); return;
           }
-          changes = { detail: detail.trim(), amount };
+          detail = detailText.trim();
         }
+        if (action === "add" && (!category || newFiles.length > 5 || newFiles.some(file =>
+          !["image/jpeg", "image/png", "image/webp"].includes(file.type) || file.size > 5242880))) {
+          setSwitchError("請選択类别；票据最多5张，每张须为5MB以内的JPG、PNG或WebP照片。"); return;
+        }
+        const sourceCategory = advance?.category ?? category;
+        if (!sourceCategory) return;
+        const next = { ...data.state.totals };
+        if (action === "add") next[sourceCategory] += amount!;
+        else if (expense) next[sourceCategory] += action === "edit" ? amount! - expense.amount : -expense.amount;
+        if (action === "switch" && category && expense) next[category] += expense.amount;
+        const affected = action === "switch" && category ? [sourceCategory, category] : [sourceCategory];
+        if (affected.some(key => !Number.isSafeInteger(next[key]) || next[key] < 0 || next[key] > 99999999999999)) {
+          setSwitchError("明细合计超出允许范围，請刷新核对。"); return;
+        }
+        const summary = affected.map(key => `${orderReceiptLabels[key]}：当前账目 ¥${data.state!.booked[key].toLocaleString("ja-JP")} → 明细合计 ¥${next[key].toLocaleString("ja-JP")}`).join("\n");
+        if (!window.confirm(`${summary}\n\n操作后将以全部已确认明细合计覆盖对应立替金额，可能覆盖人工输入的金额。确定继续？`)) return;
         const request = new AbortController();
         switchRequest.current = request; setSwitching(true); setSwitchNotice(""); setSwitchError("");
         switchBusyCallback.current?.(true);
         let saved = false;
+        let sent = false;
+        let uploaded: string[] = [];
         try {
+          if (action === "add" && newFiles.length) {
+            const supabase = createClient();
+            const { data: auth, error: authError } = await supabase.auth.getUser();
+            if (authError || !auth.user) throw new Error("登录已失效，請重新登录。");
+            for (const file of newFiles) {
+              const extension = file.type === "image/jpeg" ? "jpg" : file.type === "image/png" ? "png" : "webp";
+              const path = `admin/${auth.user.id}/${orderId}/${createDriverRequestId()}.${extension}`;
+              const { error: uploadError } = await supabase.storage.from("driver-finance-receipts")
+                .upload(path, file, { contentType: file.type, upsert: false });
+              if (uploadError) throw new Error("小票上传失败，請重试。");
+              uploaded.push(path);
+              if (request.signal.aborted) throw new Error("操作已取消。");
+            }
+          }
+          sent = true;
           const response = await fetch("/api/order-receipts", {
             method: "POST", headers: { "Content-Type": "application/json" }, signal: request.signal,
-            body: JSON.stringify({ orderId, date, claimId: advance.claimId, expectedVersion: advance.version,
-              ...(expenseId ? { expenseId } : {}),
-              ...(action === "switch" ? { category: advance.category === "company" ? "trip" : "company" } :
-                { action, ...changes }) }),
+            body: JSON.stringify({ orderId, date, action: "reconcile", operation: action,
+              source: action === "add" || advance?.manual ? "manual" : "driver",
+              claimId: advance?.claimId ?? null, expenseId: expenseId ?? draftId.current,
+              expectedVersion: advance?.version ?? null, category, detail, amount, receipts: uploaded,
+              expectedState: data.state }),
           });
           const result: unknown = await response.json();
-          if (!response.ok) throw new Error(typeof result === "object" && result !== null && "error" in result &&
-            typeof result.error === "string" ? result.error : "立替切换失败，請刷新核对。");
-          if (typeof result !== "object" || result === null ||
-            (action === "delete" ? !("deleted" in result) || result.deleted !== true :
-              action === "edit" ? !("updated" in result) || result.updated !== true :
-              !("switched" in result) || result.switched !== true))
-            throw new Error("切换结果无效，請刷新核对。");
+          if (!response.ok) {
+            if (response.status < 500) sent = false;
+            throw new Error(typeof result === "object" && result !== null && "error" in result &&
+              typeof result.error === "string" ? result.error : "立替操作未确认，請刷新核对。");
+          }
+          if (typeof result !== "object" || result === null || !("saved" in result) || result.saved !== true)
+            throw new Error("立替操作结果无效，請刷新核对，勿重复操作。");
           saved = true;
+          uploaded = [];
+          if (action === "delete" && advance?.manual && expense?.receipts.length) {
+            const { error: removeError } = await createClient().storage.from("driver-finance-receipts").remove(expense.receipts);
+            if (removeError) {
+              console.error("Deleted advance receipt cleanup failed.", removeError);
+              setSwitchError("明细已削除，但小票文件清理失败，請联系管理员检查存储。");
+            }
+          }
+          if (action === "add") { setAdding(null); setNewDetail(""); setNewAmount(""); setNewFiles([]); draftId.current = null; }
           if (request.signal.aborted) return;
           setData(null); setChecked([]); setSelected(null);
           await onChanged(request.signal);
-          if (!request.signal.aborted) setSwitchNotice(action === "delete" ? "已削除明细及票据关联，立替金额已扣回，订单财务已同步。" :
-            action === "edit" ? "已修改明细，订单财务已同步。" : "已切换立替类别，金额和票据一起转移，订单财务已同步。");
+          if (!request.signal.aborted) setSwitchNotice("立替明细已保存，相关账目已按确认的明细合计同步。");
         } catch (cause) {
+          let cleanupFailed = false;
+          if (!sent && uploaded.length) {
+            const { error: removeError } = await createClient().storage.from("driver-finance-receipts").remove(uploaded);
+            if (removeError) { cleanupFailed = true; console.error("Unattached advance receipt cleanup failed.", removeError); }
+          }
           if (!request.signal.aborted) {
-            console.error("Advance category switch failed.", cause);
-            setSwitchError(saved ? (action === "delete" ? "明细已削除，但订单汇总刷新失败。請刷新页面核对，勿重复操作。" :
-              action === "edit" ? "明细已修改，但订单汇总刷新失败。請刷新页面核对，勿重复操作。" :
-              "类别已切换，但订单汇总刷新失败。請刷新页面核对，勿重复切换。") :
-              cause instanceof Error ? cause.message : "立替切换失败，請刷新核对。");
+            console.error("Advance reconciliation failed.", cause);
+            setSwitchError(saved ? "明细已保存，但订单汇总刷新失败。請刷新页面核对，勿重复操作。" :
+              sent ? "操作结果未能确认，請刷新核对，勿重复操作；如上传了票据，请联系管理员检查存储。" :
+              `${cause instanceof Error ? cause.message : "立替操作失败，請刷新核对。"}${cleanupFailed
+                ? "已上传的临时票据清理失败，請联系管理员检查存储。" : ""}`);
           }
         } finally {
           if (switchRequest.current === request) {
@@ -201,7 +254,9 @@ export function OrderReceipts({ orderId, date, blocked = false, onChanged, onSwi
     {printError && <p role="alert" className={styles.error}>{printError}</p>}
     {switchNotice && <p role="status">{switchNotice}</p>}
     {switchError && <p role="alert" className={styles.error}>{switchError}</p>}
-    {onChanged && !!data?.advances?.length && <div className={styles.switches}>
+    {onChanged && data?.state && <div className={styles.switches}>
+      {data.advances?.some(advance => advance.legacyUnverified) &&
+        <p className="text-xs text-amber-800">历史确认明细保留司机申報金额，明细合计可能与后台账目不同；以后台账目为准。</p>}
       <div className={styles.advanceColumns}>
         {(["company", "trip"] as const).map(category => {
           const advances = data.advances?.filter(advance => advance.category === category) ?? [];
@@ -211,29 +266,54 @@ export function OrderReceipts({ orderId, date, blocked = false, onChanged, onSwi
               <span className={styles.advanceAmount}>¥{advances.reduce((total, advance) =>
                 total + advance.amount, 0).toLocaleString("ja-JP")}</span>
             </h4>
+            {data.state!.booked[category] !== data.state!.totals[category] &&
+              <p className="text-xs text-amber-800">{data.state!.manual?.[category]
+                ? "管理员对金额进行了人工修改；" : "明细与账目金额不一致；"}账目为 ¥{data.state!.booked[category].toLocaleString("ja-JP")}。</p>}
             {advances.length === 0 ? <p className={styles.empty}>暂无明细</p> :
               advances.flatMap(advance => (advance.expenses ?? [undefined]).map(expense =>
                 <div className={styles.advanceRow} key={`${advance.claimId}-${expense?.id ?? "all"}`}>
                   <span className={styles.advanceDetail}>{expense?.detail ?? advance.detail}</span>
                   <span className={styles.advanceAmount}>¥{(expense?.amount ?? advance.amount).toLocaleString("ja-JP")}</span>
-                  {data.canManageAdvances && <div className={styles.rowActions}>
+                  {advance.legacyUnverified && <span className="col-span-full text-xs text-amber-800">历史确认，金额以后台账目为准；明细不可修改</span>}
+                  {data.canManageAdvances && !advance.legacyUnverified && <div className={styles.rowActions}>
                   {expense && <button type="button" className={styles.smallAction}
                     disabled={blocked || switching || printing} aria-label={`修改${expense.detail}`}
-                    onClick={() => { void switchCategory(advance, expense.id, "edit"); }}>修改</button>}
+                    onClick={() => { void reconcile("edit", advance, expense.id); }}>修改</button>}
                   <button type="button" className={styles.smallAction} disabled={blocked || switching || printing}
                     aria-label={`将${expense?.detail ?? advance.detail}切换为${orderReceiptLabels[category === "company" ? "trip" : "company"]}`}
                     title={blocked ? "請先保存訂単修改后再切换" : "仅此条明细的金额及全部票据一起转移"}
-                    onClick={() => { void switchCategory(advance, expense?.id); }}>
+                    onClick={() => { void reconcile("switch", advance, expense?.id); }}>
                     {category === "company" ? "旅报" : "社报"}
                   </button>
                   {expense && <button type="button" className={`${styles.smallAction} ${styles.deleteAction}`}
                     disabled={blocked || switching || printing} aria-label={`削除${expense.detail}`}
-                    onClick={() => { void switchCategory(advance, expense.id, "delete"); }}>削除</button>}
+                    onClick={() => { void reconcile("delete", advance, expense.id); }}>削除</button>}
                   </div>}
                 </div>))}
+            {data.canManageAdvances && <button type="button" className={styles.smallAction}
+              disabled={blocked || switching || printing} onClick={() => {
+                draftId.current = createDriverRequestId(); setAdding(category);
+                setNewDetail(""); setNewAmount(""); setNewFiles([]); setSwitchError("");
+              }}>新增明细</button>}
           </section>;
         })}
       </div>
+      {adding && <div className={styles.manualForm}>
+        <strong>新增{orderReceiptLabels[adding]}明细</strong>
+        <label>名称<input value={newDetail} maxLength={200} disabled={switching}
+          onChange={event => setNewDetail(event.target.value)} /></label>
+        <label>金额（JPY）<input value={newAmount} inputMode="numeric" disabled={switching}
+          onChange={event => setNewAmount(event.target.value)} /></label>
+        <label>小票（可选，最多5张，每张不超过5MB）
+          <input type="file" accept="image/jpeg,image/png,image/webp" multiple disabled={switching}
+            onChange={event => setNewFiles(Array.from(event.target.files ?? []))} /></label>
+        <div className={styles.rowActions}>
+          <button type="button" className={styles.smallAction} disabled={blocked || switching}
+            onClick={() => { void reconcile("add"); }}>确认并保存</button>
+          <button type="button" className={styles.smallAction} disabled={switching}
+            onClick={() => { setAdding(null); draftId.current = null; }}>取消</button>
+        </div>
+      </div>}
       {blocked && <p>請先保存訂単修改后再切换立替类别。</p>}
     </div>}
     <div className={styles.photoArea}>

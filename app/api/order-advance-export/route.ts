@@ -18,7 +18,14 @@ export async function GET(request: Request) {
       console.error("Order advance export rejected.", { code: error.code });
       return jsonResponse({ error: "无法读取訂単立替明细。" }, { status: error.code === "42501" ? 403 : 503 });
     }
-    return jsonResponse(orderAdvanceExportSchema.parse(data));
+    const projection = orderAdvanceExportSchema.omit({ orderSource: true }).parse(data);
+    const { data: order, error: orderError } = await supabase.from("orders")
+      .select("order_source").eq("id", id.data).single();
+    if (orderError) {
+      console.error("Order advance source lookup failed.", { code: orderError.code });
+      return jsonResponse({ error: "无法读取訂単来源。" }, { status: 503 });
+    }
+    return jsonResponse(orderAdvanceExportSchema.parse({ ...projection, orderSource: order.order_source }));
   } catch (cause) {
     console.error("Order advance export failed.", cause instanceof Error ? cause.name : "UnknownError");
     return jsonResponse({ error: "无法读取訂単立替明细，請重试。" }, { status: 503 });

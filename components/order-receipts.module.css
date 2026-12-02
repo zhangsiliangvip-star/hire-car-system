@@ -11,6 +11,9 @@
 .check { display: inline-flex; align-items: center; gap: .25rem; cursor: pointer; }
 .check input { accent-color: #2563eb; }
 .switches { margin-top: .5rem; }
+.manualForm { display: grid; gap: .4rem; margin-top: .65rem; padding: .6rem; border: 1px solid #bfdbfe; border-radius: .35rem; background: white; }
+.manualForm label { display: grid; gap: .2rem; }
+.manualForm input:not([type="file"]) { padding: .3rem; border: 1px solid #d1d5db; border-radius: .25rem; }
 .advanceColumns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .65rem; }
 .advanceColumn { min-width: 0; padding: .5rem; border: 1px solid #e5e7eb; border-radius: .35rem; background: #fff; }
 .advanceColumn h4 { margin: 0 0 .35rem; font-weight: 600; color: #374151; }

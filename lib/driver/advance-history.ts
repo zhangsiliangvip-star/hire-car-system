@@ -2,7 +2,7 @@ import { z } from "zod";
 
 const historySnapshotSchema = z.object({
   version: z.number().int().positive(),
-  status: z.enum(["pending", "approved", "rejected"]),
+  status: z.enum(["pending", "approved", "rejected", "deleted"]),
   category: z.enum(["company", "trip"]),
   note: z.string(),
   items: z.array(z.object({

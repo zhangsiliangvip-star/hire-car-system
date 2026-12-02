@@ -9,7 +9,7 @@ import { createDriverRequestId, japanDate } from "@/lib/driver/orders";
 import { expenseTotals, financeClaimSchema, financeDataSchema, financeSubmissionSchema,
   financeCategoryLabels, type Expense, type FinanceData, type FinanceCategory } from "@/lib/driver/finance";
 import "./finance.css";
-import { fuelClaimSchema, fuelSubmissionSchema } from "@/lib/driver/fuel";
+import { fuelClaimSchema, fuelSubmissionSchema, type FuelClaim } from "@/lib/driver/fuel";
 
 const yen = (value: number) => `¥${value.toLocaleString("ja-JP")}`;
 const labels = { pending: "待后台确认", approved: "已确认入账", rejected: "已退回，請修改后提交" };
@@ -19,6 +19,11 @@ function tripLabel(item: FinanceData["trips"][number]) {
 function editableExpenses(item: FinanceData["trips"][number] | undefined) {
   return item?.claims.filter(claim => claim.category !== "overtime" && claim.status !== "approved")
     .flatMap(claim => claim.expenses) ?? [];
+}
+function canEditFuel(claim: FuelClaim) {
+  if (claim.status !== "approved" || claim.legacyUnverified || !claim.firstSubmittedAt) return false;
+  const submitted = new Date(claim.firstSubmittedAt);
+  return !Number.isNaN(submitted.getTime()) && japanDate(0, submitted) === japanDate();
 }
 export default function DriverFinance({ initialDate, initialAssignmentId, initialView }: {
   initialDate?: string; initialAssignmentId?: string; initialView?: "wages";
@@ -38,7 +43,8 @@ export default function DriverFinance({ initialDate, initialAssignmentId, initia
   const [view, setView] = useState<"claims" | "wages">(initialView ?? "claims");
   const [fuelAmount, setFuelAmount] = useState("");
   const [fuelReceipts, setFuelReceipts] = useState<string[]>([]);
-  const [fuelAssignment, setFuelAssignment] = useState("");
+  const [fuelEditing, setFuelEditing] = useState("");
+  const [fuelFormOpen, setFuelFormOpen] = useState(false);
   const today = japanDate();
   const futureDate = date > today;
   const lock = useRef(false);
@@ -48,8 +54,9 @@ export default function DriverFinance({ initialDate, initialAssignmentId, initia
   const pending = useRef<{ key: string; id: string } | null>(null);
   const initialTarget = useRef(initialAssignmentId);
   const trip = data?.trips.find(item => item.assignmentId === selected);
+  const fuelEligible = date >= "2026-12-01" && !trip?.historical;
   const overtimeClaim = trip?.claims.find(item => item.category === "overtime");
-  const fuelClaim = data?.fuelClaims.find(item => item.date === date);
+  const fuelClaim = data?.fuelClaims.find(item => item.id === fuelEditing);
   const advanceSections = (["company", "trip"] as const).map(category => {
     const claim = trip?.claims.find(item => item.category === category && item.status !== "approved");
     const confirmed = trip?.claims.filter(item => item.category === category && item.status === "approved") ?? [];
@@ -59,10 +66,10 @@ export default function DriverFinance({ initialDate, initialAssignmentId, initia
     JSON.stringify(expenses.filter(item => item.type === type)) !==
     JSON.stringify(trip?.claims.find(item => item.category === type && item.status !== "approved")?.expenses || [])) ||
     Number(hours || 0) !== (overtimeClaim?.overtimeHours ?? trip?.existingOvertimeHours ?? 0);
-  const dirty = orderDirty ||
+  const fuelDirty =
     Number(fuelAmount || 0) !== (fuelClaim?.amount || 0) ||
-    JSON.stringify(fuelReceipts) !== JSON.stringify(fuelClaim?.receipts || []) ||
-    fuelAssignment !== (fuelClaim?.assignmentId || "");
+    JSON.stringify(fuelReceipts) !== JSON.stringify(fuelClaim?.receipts || []);
+  const dirty = orderDirty || fuelDirty;
 
   useEffect(() => {
     const controller = new AbortController();
@@ -77,8 +84,7 @@ export default function DriverFinance({ initialDate, initialAssignmentId, initia
         if (!response.ok) throw new Error(result.error || "无法读取财务。");
         const parsed = financeDataSchema.parse(result);
         setData(parsed);
-        const fuel = parsed.fuelClaims.find(item => item.date === selectedDate.current);
-        setFuelAmount(fuel ? String(fuel.amount) : ""); setFuelReceipts(fuel?.receipts || []); setFuelAssignment(fuel?.assignmentId || "");
+        setFuelAmount(""); setFuelReceipts([]); setFuelEditing(""); setFuelFormOpen(false);
         if (initialTarget.current) {
           const item = parsed.trips.find(trip => trip.assignmentId === initialTarget.current && trip.date === selectedDate.current);
           if (item) {
@@ -102,7 +108,7 @@ export default function DriverFinance({ initialDate, initialAssignmentId, initia
         ++generation.current; controller.abort(); lock.current = false; pending.current = null;
         setBusy(false); setLoading(true); setData(null); setSelected(""); setExpenses([]); setHours("");
         setReceipt(""); setNotice(""); setError("");
-        setFuelAmount(""); setFuelReceipts([]); setFuelAssignment("");
+        setFuelAmount(""); setFuelReceipts([]); setFuelEditing(""); setFuelFormOpen(false);
       }
       else setRevision(value => value + 1);
     }
@@ -111,7 +117,7 @@ export default function DriverFinance({ initialDate, initialAssignmentId, initia
         pickingReceipt.current = false;
         ++generation.current; controller.abort(); setData(null); setSelected(""); setExpenses([]); setHours("");
         setReceipt(""); setNotice(""); setError(""); pending.current = null; location.replace("/driver/login");
-        setFuelAmount(""); setFuelReceipts([]); setFuelAssignment("");
+        setFuelAmount(""); setFuelReceipts([]); setFuelEditing(""); setFuelFormOpen(false);
       }
     });
     function cancelPicker() { pickingReceipt.current = false; }
@@ -131,18 +137,23 @@ export default function DriverFinance({ initialDate, initialAssignmentId, initia
     if (nextMonth !== month) {
       setLoading(true); setData(null); setMonth(nextMonth);
     }
-    const fuel = nextMonth === month ? data?.fuelClaims.find(item => item.date === next) : null;
     selectedDate.current = next;
     setDate(next); setSelected(""); setExpenses([]); setHours(""); setReceipt(""); setNotice(""); setError("");
-    setFuelAmount(fuel ? String(fuel.amount) : ""); setFuelReceipts(fuel?.receipts || []); setFuelAssignment(fuel?.assignmentId || "");
+    setFuelAmount(""); setFuelReceipts([]); setFuelEditing(""); setFuelFormOpen(false);
     pending.current = null;
   }
   function choose(id: string) {
-    if (id === selected || (orderDirty && !window.confirm("切换訂単会放弃该訂単尚未提交的明細，是否继续？"))) return;
+    if (id === selected || !canLeave()) return;
     const item = data?.trips.find(item => item.assignmentId === id);
     setSelected(id); setExpenses(editableExpenses(item));
     setHours(item ? String(item.claims.find(claim => claim.category === "overtime")?.overtimeHours ?? item.existingOvertimeHours) : "");
+    setFuelAmount(""); setFuelReceipts([]); setFuelEditing(""); setFuelFormOpen(false);
     setNotice(""); setError(""); setReceipt(""); pending.current = null;
+  }
+  function openFuel(claim?: FuelClaim) {
+    if (fuelFormOpen && fuelDirty && !window.confirm("切换会放弃尚未提交的燃油費，是否继续？")) return;
+    setFuelEditing(claim?.id ?? ""); setFuelAmount(claim ? String(claim.amount) : "");
+    setFuelReceipts(claim?.receipts ?? []); setFuelFormOpen(true); setNotice(""); setError(""); pending.current = null;
   }
   function edit(id: string, patch: Partial<Expense>) {
     setExpenses(items => items.map(item => item.id === id ? { ...item, ...patch } : item));
@@ -213,32 +224,44 @@ export default function DriverFinance({ initialDate, initialAssignmentId, initia
     }
   }
   async function submitFuel() {
-    if (lock.current) return;
+    if (lock.current || !trip || !fuelEligible || !fuelFormOpen) return;
     if (date > japanDate()) { setError("未到用車日期，暂不能申報燃油費。"); return; }
-    const content = { date, assignmentId: fuelAssignment, amount: Number(fuelAmount), receipts: fuelReceipts,
+    if (fuelEditing && (!fuelClaim || !canEditFuel(fuelClaim))) { setError("燃油費修改期限已过，請联系管理员。"); return; }
+    if (!fuelAmount.trim()) { setError("請填写燃油費金額。"); return; }
+    const content = { date, assignmentId: trip.assignmentId, fuelId: fuelClaim?.id ?? null,
+      amount: Number(fuelAmount), receipts: fuelReceipts,
       expectedVersion: fuelClaim?.version || 0 };
     const key = JSON.stringify(content);
     if (pending.current?.key !== key) pending.current = { key, id: createDriverRequestId() };
     const parsed = fuelSubmissionSchema.safeParse({ ...content, requestId: pending.current.id });
-    if (!parsed.success) { setError("請選択当天关联訂単并检查燃油費及油票；已提交的燃油費可改为0。"); return; }
+    if (!parsed.success) { setError("請選択当天关联訂単、检查燃油費并上传至少一张油票；已提交的燃油費可改为0。"); return; }
     const current = generation.current;
     lock.current = true; setBusy(true); setError(""); setNotice("");
+    let savedConfirmed = false;
     try {
       const response = await fetch("/api/driver/fuel", { method: "POST",
         headers: { "Content-Type": "application/json" }, body: JSON.stringify(parsed.data) });
       const result = await response.json();
       if (current !== generation.current) return;
+      if (response.status === 409) {
+        setError(result.error || "燃油費申報已变化；本次未入账，請刷新并联系管理员。");
+        return;
+      }
       if (!response.ok) throw new Error(result.error || "燃油費申報未确认。");
       const saved = fuelClaimSchema.parse(result.claim);
-      setData(value => value ? { ...value, fuelClaims: [...value.fuelClaims.filter(item => item.date !== saved.date), saved] } : null);
+      savedConfirmed = true;
+      setData(value => value ? { ...value, fuelClaims: [...value.fuelClaims.filter(item => item.id !== saved.id), saved] } : null);
+      setFuelAmount(""); setFuelReceipts([]); setFuelEditing(""); setFuelFormOpen(false);
       pending.current = null; setNotice(saved.status === "approved"
-        ? "燃油費已保存并按差额更新关联訂単当天燃油費，不加入運転士立替和应発金額。"
+        ? "燃油費已保存并更新关联訂単当天燃油費，不加入運転士立替和应発金額。"
         : "燃油費已提交，待后台确认；請勿重复手工录入。");
       if (saved.status === "approved") await refreshWages(current);
     } catch (cause) {
       if (current !== generation.current) return;
       console.error("Driver fuel submission failed.", cause);
-      setError(cause instanceof Error ? cause.message : "燃油費提交失败。");
+      const message = cause instanceof Error ? cause.message : "燃油費提交失败。";
+      setError(savedConfirmed ? message :
+        `${message}；提交结果未确认，请先核对已提交明細，避免重新录入；也可直接重试当前表单。`);
     } finally { if (current === generation.current) { lock.current = false; setBusy(false); } }
   }
   async function submit(targetCategory: FinanceCategory) {
@@ -281,7 +304,7 @@ export default function DriverFinance({ initialDate, initialAssignmentId, initia
     } finally { if (current === generation.current) { lock.current = false; setBusy(false); } }
   }
   const dayTrips = data?.trips.filter(item => item.date === date) || [];
-  const fuelTrips = dayTrips.filter(item => !item.historical && item.date <= today);
+  const selectedFuelClaims = data?.fuelClaims.filter(item => item.date === date && item.assignmentId === selected) ?? [];
   const dayTotals = expenseTotals(dayTrips.flatMap(item => item.assignmentId === selected ?
     [...expenses, ...item.claims.filter(claim => claim.status === "approved").flatMap(claim => claim.expenses)] :
     item.claims.flatMap(claim => claim.expenses)));
@@ -325,8 +348,9 @@ export default function DriverFinance({ initialDate, initialAssignmentId, initia
         <h2>{financeCategoryLabels[category]}{trip.historical ? " · 历史訂単" : ""}</h2>
         <p className="driver-muted">{category === "company" ? "此费用无需向发单方请求" : "此费用需要向发单方额外请求"}</p>
         {claim && <p className="driver-muted">{labels[claim.status]} {claim.reviewNote}</p>}
-        {confirmed.map(approved => <div key={approved.claimId ?? `${approved.category}-${approved.submittedAt}`}>
-          <p className="driver-muted">已确认入账，司机不可修改。 {approved.reviewNote}</p>
+        {confirmed.map(approved => <div className="finance-status finance-status-approved" key={approved.claimId ?? `${approved.category}-${approved.submittedAt}`}>
+          <p className="driver-muted">{approved.legacyUnverified ? "历史申報已确认，金额以后台账目为准，司机不可修改。" :
+            "已确认入账，司机不可修改。"} {approved.reviewNote}</p>
           {approved.expenses.map(item => <div key={item.id}>
             <div className="driver-row"><span>{item.detail}</span><strong>{yen(item.amount)}</strong></div>
             {item.receipts.map((path, index) => <button key={`${path}-${index}`} className="driver-link" type="button"
@@ -338,8 +362,12 @@ export default function DriverFinance({ initialDate, initialAssignmentId, initia
           <button className="driver-link" type="button" onClick={() => setExpenses(items => [...items,
             { id: createDriverRequestId(), type: category, detail: "", amount: 0, receipts: [] }])}
             disabled={expenses.filter(item => item.type === category).length >= 50 || busy}>＋添加{financeCategoryLabels[category]}明細</button>
-          {expenses.filter(item => item.type === category).map((item, index) => <div className="finance-expense" key={item.id}>
+          {expenses.filter(item => item.type === category).map((item, index) => {
+            const submitted = claim?.expenses.find(value => value.id === item.id);
+            return <div className={`finance-expense${submitted ? ` finance-status finance-status-${claim?.status}` : ""}`} key={item.id}>
             <h3>{index + 1}. {item.type === "company" ? "社報" : "旅報"}</h3>
+            <p className="driver-muted">{submitted ? labels[claim!.status] : "未提交"}
+              {submitted && JSON.stringify(submitted) !== JSON.stringify(item) ? "（有未提交的修改）" : ""}</p>
             <div className="finance-expense-row">
             <label className="driver-field">明細<input maxLength={200} value={item.detail} onChange={event => edit(item.id, { detail: event.target.value })} /></label>
             <label className="driver-field">金額（JPY）<input type="number" min="1" max="99999999999999" step="1" inputMode="numeric"
@@ -356,7 +384,7 @@ export default function DriverFinance({ initialDate, initialAssignmentId, initia
               移除票据 {receiptIndex + 1}　
             </button>)}
             <button className="driver-link" type="button" onClick={() => setExpenses(items => items.filter(value => value.id !== item.id))}>削除此明細</button>
-          </div>)}
+          </div>})}
         </fieldset>
         {expenses.filter(item => item.type === category).flatMap(item => item.receipts).map((path, index) =>
           <button key={`${path}-${index}`} className="driver-link" value={path} onClick={handleAdvanceReceipt}>查看票据 {index + 1}　</button>)}
@@ -371,19 +399,30 @@ export default function DriverFinance({ initialDate, initialAssignmentId, initia
             placeholder="例：1.5" value={hours} onChange={event => setHours(event.target.value)} /></label>
         <button className="driver-button" disabled={busy || futureDate} onClick={() => void submit("overtime")}>保存超時并提交</button>
       </section>}
-      <section className="driver-card"><h2>当日燃油費</h2>
+      {trip && <section className="driver-card"><h2>当日燃油費</h2>
         {futureDate && <p className="driver-muted">未到用車日期，暂不能申報燃油費。</p>}
-        {fuelClaim && <p className="driver-muted">{labels[fuelClaim.status]} {fuelClaim.reviewNote}</p>}
-        <fieldset className="finance-fields" disabled={busy || futureDate || !fuelTrips.length}>
-          <label className="driver-field">燃油費关联訂単<select value={fuelAssignment} onChange={event => setFuelAssignment(event.target.value)}>
-            <option value="">請選択当天一张訂単</option>
-            {fuelClaim && !dayTrips.some(item => item.assignmentId === fuelClaim.assignmentId) &&
-              <option value={fuelClaim.assignmentId}>原关联訂単（当前不可选）</option>}
-            {fuelTrips.map(item => <option value={item.assignmentId} key={item.assignmentId}>{tripLabel(item)}</option>)}
-          </select></label>
+        {trip.historical && <p className="driver-muted">历史行程的燃油費需联系管理员处理。</p>}
+        {!trip.historical && !fuelEligible && <p className="driver-muted">2026年12月1日前用車的燃油費請联系管理员处理。</p>}
+        {selectedFuelClaims.map((claim, index) => <div className={`finance-status finance-status-${claim.status}`} key={claim.id}>
+          <div className="driver-row"><span>燃油費 {index + 1}</span><strong>{yen(claim.amount)}</strong></div>
+          <p className="driver-muted">{claim.legacyUnverified ? "历史申報已确认，金额以后台账目为准，不可修改。" :
+            claim.status === "rejected" ? "已退回" : labels[claim.status]} {claim.reviewNote}</p>
+          {claim.receipts.map((path, receiptIndex) => <button className="driver-link" type="button" key={path}
+            onClick={() => void viewReceipt(path, "driver-fuel-receipts")}>查看油票 {receiptIndex + 1}　</button>)}
+          {canEditFuel(claim) && fuelEligible && <button className="driver-link" type="button" disabled={busy}
+            onClick={() => openFuel(claim)}>修改此笔燃油費（日本时间提交当日内）</button>}
+          {claim.status === "approved" && !claim.legacyUnverified && !canEditFuel(claim) &&
+            <p className="driver-muted">修改期限已过或首次提交时间无法确认，請联系管理员。</p>}
+        </div>)}
+        {!selectedFuelClaims.length && <p className="driver-muted">此訂単尚无燃油費申報。</p>}
+        <p className="driver-muted">提交结果不明确时，请先刷新核对已有申報，避免重复录入。</p>
+        {fuelEligible && <button className="driver-link" type="button" disabled={busy || futureDate}
+          onClick={() => openFuel()}>＋添加燃油費</button>}
+        {fuelFormOpen && fuelEligible && <><fieldset className="finance-fields" disabled={busy || futureDate}>
+          <p className="driver-muted">{fuelClaim ? "修改已提交燃油費" : "未提交的新燃油費"}；关联当前選択的訂単。</p>
           <label className="driver-field">燃油費（JPY）<input type="number" min={fuelClaim ? "0" : "1"} max="99999999999999" step="1" inputMode="numeric"
             value={fuelAmount} onChange={event => setFuelAmount(event.target.value)} onWheel={event => event.currentTarget.blur()} /></label>
-          <label className="driver-field">油票上传（可选，最多5张）<span className="finance-file-picker">
+          <label className="driver-field">油票上传（至少1张，最多5张）<span className="finance-file-picker">
             <span aria-hidden="true">ファイルを選択</span><input type="file" accept="image/jpeg,image/png,image/webp" multiple
             onClick={() => { pickingReceipt.current = true; }}
             onChange={event => { pickingReceipt.current = false; void upload("fuel", event.target.files); event.target.value = ""; }} /></span></label>
@@ -393,8 +432,9 @@ export default function DriverFinance({ initialDate, initialAssignmentId, initia
         </fieldset>
         {fuelReceipts.map((path, index) => <button className="driver-link" type="button" key={path}
           onClick={() => void viewReceipt(path, "driver-fuel-receipts")}>查看油票 {index + 1}　</button>)}
-        <button className="driver-button" disabled={busy || !fuelTrips.length} onClick={() => void submitFuel()}>保存燃油費并提交</button>
-      </section>
+        <button className="driver-button" disabled={busy || futureDate}
+          onClick={() => void submitFuel()}>保存燃油費并提交</button></>}
+      </section>}
       <section className="driver-card"><h2>運転士立替汇総</h2>
         <div className="driver-row"><span>社報立替</span><strong>{yen(dayTotals.company)}</strong></div>
         <div className="driver-row"><span>旅報立替</span><strong>{yen(dayTotals.trip)}</strong></div>

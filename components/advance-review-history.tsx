@@ -6,7 +6,7 @@ import { buildApiErrorMessage, readJsonSafely } from "@/lib/api-client";
 import { advanceHistorySchema, type AdvanceHistory } from "@/lib/driver/advance-history";
 
 type Snapshot = AdvanceHistory["rows"][number]["after"];
-const statuses = { pending: "待审核", approved: "已确认", rejected: "已退回" } as const;
+const statuses = { pending: "待审核", approved: "已确认", rejected: "已退回", deleted: "已削除" } as const;
 const categories = { company: "社報立替", trip: "旅報立替" } as const;
 
 function statusLabel(value: Snapshot) {

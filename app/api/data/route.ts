@@ -223,9 +223,21 @@ const mutationSchema = z.discriminatedUnion("collection", [
   z.object({
     collection: z.literal("orders"),
     upsert: z.array(orderSchema).max(500),
+    expectedVersions: z.array(z.object({
+      id: idSchema,
+      exists: z.boolean(),
+      version: z.object({
+        actorId: idSchema.nullable(),
+        actorName: z.string(),
+        at: z.string(),
+      }).strict().nullable(),
+    }).strict()).max(500),
     deleteIds: z.array(idSchema).max(500),
     deletePassword: z.string().max(1024),
-  }).strict(),
+  }).strict().refine(value =>
+    value.expectedVersions.length === value.upsert.length &&
+    new Set(value.expectedVersions.map(item => item.id)).size === value.upsert.length &&
+    value.upsert.every(item => value.expectedVersions.some(version => version.id === item.id))),
   z.object({
     collection: z.literal("drivers"),
     upsert: z.array(driverSchema).max(500),
@@ -758,10 +770,15 @@ async function applyMutation(
   let saved: SavedOperation[] = [];
   if (mutation.collection === "orders") {
     if (mutation.upsert.length) {
-      const { data, error } = await supabase.from("orders")
-        .upsert(mutation.upsert.map(toOrderRow)).select("id, last_operation");
+      const versions = new Map(mutation.expectedVersions.map(version => [version.id, version]));
+      const { data, error } = await supabase.rpc("save_orders_if_unchanged", {
+        entries: mutation.upsert.map(order => {
+          const version = versions.get(order.id)!;
+          return { row: toOrderRow(order), exists: version.exists, version: version.version };
+        }),
+      });
       if (error) throw error;
-      saved = toSavedOperations(data);
+      saved = toSavedOperations(z.array(z.object({ id: idSchema, last_operation: z.unknown() })).parse(data));
     }
     if (mutation.deleteIds.length) {
       const admin = createAdminClient();
@@ -1062,6 +1079,10 @@ export async function POST(request: Request) {
     } catch {
       return jsonResponse({ error: "請求内容不是有效的 JSON。" }, { status: 400 });
     }
+    if (typeof body === "object" && body !== null && "collection" in body &&
+      body.collection === "orders" && !("expectedVersions" in body)) {
+      return jsonResponse({ error: "页面版本已过期，当前修改未保存。請先保留输入内容，重新载入后核对。" }, { status: 409 });
+    }
     const parsed = mutationSchema.safeParse(body);
     if (!parsed.success) {
       return jsonResponse({ error: "提交的数据格式不正确。" }, { status: 400 });
@@ -1135,6 +1156,9 @@ export async function POST(request: Request) {
     }
     if (error instanceof OrderReceiptCleanupError) {
       return jsonResponse({ error: error.message }, { status: 500 });
+    }
+    if (typeof error === "object" && error !== null && "code" in error && error.code === "PT409") {
+      return jsonResponse({ error: "訂単已被其他操作更新，当前修改未保存。請保留或复制输入内容，重新载入后核对再操作。" }, { status: 409 });
     }
     if (
       typeof error === "object" && error !== null &&

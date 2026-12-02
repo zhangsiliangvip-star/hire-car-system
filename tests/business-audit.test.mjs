@@ -272,6 +272,7 @@ test("external accounting reassignment synchronizes only its name and preserves 
     ...load("lib\\order-drivers.ts"), ...load("lib\\reservation-driver-payment.ts"),
     ...load("lib\\driver-license.ts"), vehicleToday: "2026-10-27", allDriverRecords: [],
     dialogSavingRef: { current: false }, allOrders: records, accountingForm: draft,
+    getCurrentOrders: () => records, accountingVersions: { current: new Map([[id, null]]) },
     parseAccountingKey: () => ({ orderId: id, date: "2026-10-27" }),
     getOrderDateKeys: () => ["2026-10-27"],
     getReservationFinance: order => ({ ...order.financeByDate }), emptyOrderFinance: {},
@@ -311,6 +312,7 @@ test("accounting driver autosave submits only persisted finances, preserves unsa
       ...load("lib\\order-drivers.ts"), ...load("lib\\driver-license.ts"),
       vehicleToday: "2026-10-27", allDriverRecords: [],
       dialogSavingRef: { current: false }, allOrders: records, accountingForm: draft,
+      getCurrentOrders: () => records, accountingVersions: { current: new Map([[id, null]]) },
       parseAccountingKey: key => ({ orderId: key.split("|")[0], date: key.split("|")[1] }),
       getOrderDateKeys: () => ["2026-10-27", "2026-10-28"],
       getReservationFinance: order => ({ ...order.financeByDate }), emptyOrderFinance: {},
@@ -361,6 +363,7 @@ test("daily driver selection synchronizes expense type to wage or outsourced", a
       ...load("lib\\order-drivers.ts"), ...load("lib\\reservation-driver-payment.ts"),
       ...load("lib\\driver-license.ts"), vehicleToday: "2026-10-27", allDriverRecords: [],
       dialogSavingRef: { current: false }, allOrders: records, accountingForm: draft,
+      getCurrentOrders: () => records, accountingVersions: { current: new Map([[id, null]]) },
       parseAccountingKey: () => ({ orderId: id, date: "2026-10-27" }),
       getOrderDateKeys: () => ["2026-10-27"],
       getReservationFinance: order => ({ ...order.financeByDate }), emptyOrderFinance: {},
@@ -629,15 +632,6 @@ test("orders API validates and round-trips persistent batch metadata", async () 
   let metadataReads = 0;
   const query = {
     select: () => query, order: () => query,
-    upsert: (rows) => {
-      if (!failure) stored = rows[0];
-      return { select: async (columns) => {
-        assert.equal(columns, "id, last_operation");
-        return {
-        data: failure ? null : [{ id, last_operation: operation }], error: failure,
-        };
-      } };
-    },
     in: async () => {
       metadataReads++;
       return { data: [{ id, last_operation: operation }], error: null };
@@ -647,7 +641,12 @@ test("orders API validates and round-trips persistent batch metadata", async () 
     "@/lib/supabase/authorization": {
       getAuthenticatedProfile: async () => ({
         profile: { role: "user", regionId: region },
-        supabase: { from: (table) => {
+        supabase: { rpc: async (name, args) => {
+          assert.equal(name, "save_orders_if_unchanged");
+          assert.deepEqual(plain(args.entries[0].version), operation);
+          if (!failure) stored = args.entries[0].row;
+          return { data: failure ? null : [{ id, last_operation: operation }], error: failure };
+        }, from: (table) => {
           const tableQuery = { ...query, range: () => table === "orders" ? [stored] : [] };
           tableQuery.select = () => tableQuery;
           tableQuery.order = () => tableQuery;
@@ -671,9 +670,16 @@ test("orders API validates and round-trips persistent batch metadata", async () 
     invoiceStatus: "未完成", invoiceSentDate: "",
   };
   const post = (entry) => route.POST({ json: async () => ({
-    collection: "orders", upsert: [entry], deleteIds: [], deletePassword: "",
+    collection: "orders", upsert: [entry], expectedVersions: [{ id, exists: true, version: operation }],
+    deleteIds: [], deletePassword: "",
   }) });
   assert.equal((await post(order)).status, 200);
+  assert.equal((await route.POST({ json: async () => ({
+    collection: "orders", upsert: [order], deleteIds: [], deletePassword: "",
+  }) })).status, 409);
+  failure = { code: "PT409", message: "Order changed since editing" };
+  assert.equal((await post(order)).status, 409);
+  failure = null;
   assert.equal(metadataReads, 0);
   assert.equal(stored.import_batch_id, order.importBatchId);
   assert.equal(stored.import_batch_index, 0);
@@ -770,7 +776,7 @@ test("order deletion clears related rows and removes associated receipt files", 
     "@/lib/audit": audit,
   });
   const response = await route.POST({ json: async () => ({
-    collection: "orders", upsert: [], deleteIds: [id], deletePassword: "confirmed",
+    collection: "orders", upsert: [], expectedVersions: [], deleteIds: [id], deletePassword: "confirmed",
   }) });
   assert.equal(response.status, 200);
   assert.deepEqual(plain(deletions), [{
@@ -4268,6 +4274,58 @@ test("persistence strips audit metadata, merges saved stamp without losing queue
   assert.equal(requests.length, 2);
   assert.equal(errors.length, 0);
   assert.equal(pending.reduce((sum, value) => sum + value, 0), 0);
+});
+
+test("order save queue advances versions and stops subsequent writes after a conflict", async () => {
+  let state = [];
+  const requests = [], errors = [];
+  const nextOperation = { ...operation, at: "2026-10-15T18:01:00Z" };
+  const client = load("lib\\api-client.ts");
+  const hook = load("lib\\use-persisted-collection.ts", {
+    react: { useState: () => [state, next => { state = next; }],
+      useRef: value => ({ current: value }), useCallback: callback => callback },
+    "@/lib/api-client": client, "@/lib/audit": audit,
+  }, { fetch: async (_url, init) => {
+    requests.push(JSON.parse(init.body));
+    if (requests.length === 2) return { ok: false, status: 409,
+      json: async () => ({ error: "訂単已被其他操作更新" }) };
+    return { ok: true, json: async () => ({ saved: [{ id, lastOperation: nextOperation }] }) };
+  } });
+  const collection = hook.usePersistedCollection("orders",
+    message => errors.push(message), () => {}, () => "", () => region);
+  collection.replaceItems([{ id, regionId: region, name: "Original", lastOperation: operation }]);
+  for (const name of ["First", "Second", "Third"]) {
+    collection.updateItems(items => items.map(item => ({ ...item, name })));
+  }
+  assert.equal(await collection.waitForSave(), false);
+  assert.equal(requests.length, 2);
+  assert.deepEqual(plain(requests[0].expectedVersions), [{ id, exists: true, version: operation }]);
+  assert.deepEqual(plain(requests[1].expectedVersions), [{ id, exists: true, version: nextOperation }]);
+  assert.equal(state[0].name, "Third");
+  assert.match(errors[0], /訂単已被其他操作更新/);
+  assert.equal(collection.syncItems([{ id, regionId: region, name: "Server" }], collection.getChangeVersion()), false);
+  assert.equal(state[0].name, "Third");
+});
+
+test("uncertain order save leaves the local draft intact and stops the queue", async () => {
+  let state = [];
+  let requests = 0;
+  const errors = [];
+  const hook = load("lib\\use-persisted-collection.ts", {
+    react: { useState: () => [state, next => { state = next; }],
+      useRef: value => ({ current: value }), useCallback: callback => callback },
+    "@/lib/api-client": load("lib\\api-client.ts"), "@/lib/audit": audit,
+  }, { fetch: async () => { requests++; throw new Error("Network disconnected"); } });
+  const collection = hook.usePersistedCollection("orders",
+    message => errors.push(message), () => {}, () => "", () => region);
+  collection.replaceItems([{ id, regionId: region, name: "Original", lastOperation: operation }]);
+  collection.updateItems(items => items.map(item => ({ ...item, name: "First" })));
+  collection.updateItems(items => items.map(item => ({ ...item, name: "Second" })));
+  assert.equal(await collection.waitForSave(), false);
+  assert.equal(requests, 1);
+  assert.equal(state[0].name, "Second");
+  assert.ok(errors[0]);
+  assert.equal(collection.syncItems([{ id, regionId: region, name: "Server" }], collection.getChangeVersion()), false);
 });
 
 test("dialog completion waits for every write, retains failures and releases the saving lock", async () => {

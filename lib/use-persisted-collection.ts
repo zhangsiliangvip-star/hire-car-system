@@ -9,7 +9,7 @@ import {
 } from "react";
 import { buildApiErrorMessage, readJsonSafely } from "@/lib/api-client";
 import type { CollectionName } from "@/lib/domain";
-import { toLastOperation, type AuditedRecord } from "@/lib/audit";
+import { toLastOperation, type AuditedRecord, type LastOperation } from "@/lib/audit";
 
 type Identified = AuditedRecord & { id: string; regionId?: string };
 
@@ -32,9 +32,11 @@ export function usePersistedCollection<T extends Identified>(
   const pendingSaves = useRef(0);
   const changeVersion = useRef(0);
   const persistenceFailed = useRef(false);
+  const savedVersions = useRef(new Map<string, LastOperation | null>());
 
   const replaceItems = useCallback((nextItems: T[]) => {
     persistenceFailed.current = false;
+    savedVersions.current = new Map(nextItems.map(item => [item.id, item.lastOperation ?? null]));
     itemsRef.current = nextItems;
     setItems(nextItems);
   }, []);
@@ -44,12 +46,14 @@ export function usePersistedCollection<T extends Identified>(
 
   /** Apply server data from a background sync unless local edits happened or are still saving. */
   const syncItems = useCallback((serverItems: T[], startedAtVersion: number) => {
-    if (pendingSaves.current > 0 || changeVersion.current !== startedAtVersion) return false;
+    if ((collection === "orders" && persistenceFailed.current) ||
+      pendingSaves.current > 0 || changeVersion.current !== startedAtVersion) return false;
     if (JSON.stringify(serverItems) === JSON.stringify(itemsRef.current)) return false;
+    savedVersions.current = new Map(serverItems.map(item => [item.id, item.lastOperation ?? null]));
     itemsRef.current = serverItems;
     setItems(serverItems);
     return true;
-  }, []);
+  }, [collection]);
 
   const updateItems = useCallback<Dispatch<SetStateAction<T[]>>>((action) => {
     const previous = itemsRef.current;
@@ -91,10 +95,19 @@ export function usePersistedCollection<T extends Identified>(
 
     saveQueue.current = saveQueue.current
       .then(async () => {
+        if (collection === "orders" && persistenceFailed.current) {
+          return;
+        }
+        const expectedVersions = collection === "orders" ? upsert.map(item => ({
+          id: item.id,
+          exists: savedVersions.current.has(item.id),
+          version: savedVersions.current.get(item.id) ?? null,
+        })) : undefined;
         const response = await fetch("/api/data", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ collection, upsert: upsert.map(withoutOperation), deleteIds, deletePassword }),
+          body: JSON.stringify({ collection, upsert: upsert.map(withoutOperation), deleteIds, deletePassword,
+            ...(collection === "orders" ? { expectedVersions } : {}) }),
         });
         const result = await readJsonSafely(response);
         if (!response.ok) {
@@ -111,6 +124,8 @@ export function usePersistedCollection<T extends Identified>(
           }
           return [record.id, toLastOperation(record.lastOperation)] as const;
         }));
+        for (const [id, operation] of operations) savedVersions.current.set(id, operation);
+        for (const id of deleteIds) savedVersions.current.delete(id);
         const current = itemsRef.current.map((item) =>
           operations.has(item.id) ? { ...item, lastOperation: operations.get(item.id) } : item,
         );
@@ -136,5 +151,6 @@ export function usePersistedCollection<T extends Identified>(
     return !persistenceFailed.current;
   }, []);
 
-  return { items, updateItems, replaceItems, syncItems, getChangeVersion, waitForSave };
+  const getItems = useCallback(() => itemsRef.current, []);
+  return { items, updateItems, replaceItems, syncItems, getChangeVersion, waitForSave, getItems };
 }

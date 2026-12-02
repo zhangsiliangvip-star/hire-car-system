@@ -967,6 +967,7 @@ function FinanceSummaryPanel({
   onMonthChange,
   headerActions,
   trailingHeaderActions,
+  description,
   separateYearMonth = false,
   children,
 }: {
@@ -975,6 +976,7 @@ function FinanceSummaryPanel({
   onMonthChange: (month: string) => void;
   headerActions?: ReactNode;
   trailingHeaderActions?: ReactNode;
+  description?: ReactNode;
   separateYearMonth?: boolean;
   children: ReactNode;
 }) {
@@ -1021,8 +1023,8 @@ function FinanceSummaryPanel({
         </div>
       </div>
       <p className="mb-4 text-sm text-gray-600">
-        按每日财务明細日期按月汇総，包含取消訂単及休运日；金額单位为日元（JPY）。
-        訂単総利润 = 請求金額 - 会社総支出 - 運転士総立替 - 運転士総工資。
+        {description ?? <>按每日财务明細日期按月汇総，包含取消訂単及休运日；金額单位为日元（JPY）。
+        訂単総利润 = 請求金額 - 会社総支出 - 運転士総立替 - 運転士総工資。</>}
       </p>
       {children}
     </div>
@@ -1227,6 +1229,7 @@ export default function Home() {
     syncItems: syncOrders,
     getChangeVersion: getVersionOrders,
     waitForSave: waitForOrders,
+    getItems: getCurrentOrders,
   } = usePersistedCollection<Order>(
     "orders",
     reportPersistenceError,
@@ -1413,6 +1416,12 @@ export default function Home() {
   const [orderDetailsCopied, setOrderDetailsCopied] = useState(false);
   const [orderDetailsMode, setOrderDetailsMode] = useState<"itinerary" | "vehicle">("itinerary");
   const [accountingPreviewOrder, setAccountingPreviewOrder] = useState<Order | null>(null);
+  const [accountingJump, setAccountingJump] = useState<{ orderId: string; date: string } | null>(null);
+  useEffect(() => {
+    if (!accountingPreviewOrder || !accountingJump) return;
+    document.getElementById(`accounting-day-${accountingJump.orderId}-${accountingJump.date}`)
+      ?.scrollIntoView({ block: "start" });
+  }, [accountingPreviewOrder, accountingJump]);
   const [mergeOrderId, setMergeOrderId] = useState<string | null>(null);
   const [mergeSourceId, setMergeSourceId] = useState("");
   const accountingHeaderRef = useRef<HTMLDivElement>(null);
@@ -1433,6 +1442,8 @@ export default function Home() {
   const accountingFormCurrent = useRef(accountingForm);
   useLayoutEffect(() => { accountingFormCurrent.current = accountingForm; }, [accountingForm]);
   const [accountingBatchOrders, setAccountingBatchOrders] = useState<Order[]>([]);
+  const accountingVersions = useRef(new Map<string, Order["lastOperation"]>());
+  const editingOrderVersion = useRef<Order["lastOperation"]>(null);
   const [accountingOrderMeta, setAccountingOrderMeta] = useState<
     Record<string, { orderSource: string; company: string; status: Order["status"] }>
   >({});
@@ -1830,6 +1841,7 @@ export default function Home() {
         const payload = (await readJsonSafely(response)) as Record<string, unknown> | null;
         if (!payload || typeof payload !== "object" || disposed) return;
         collections.forEach(({ key, sync }, index) => {
+          if (key === "orders" && (showForm || accountingPreviewOrder)) return;
           const serverItems = payload[key];
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
           if (Array.isArray(serverItems)) sync(serverItems as any[], startedVersions[index]);
@@ -1855,6 +1867,8 @@ export default function Home() {
     };
   }, [
     isDataReady,
+    showForm,
+    accountingPreviewOrder,
     syncOrders,
     syncDriverRecords,
     syncVehicleRecords,
@@ -4550,6 +4564,7 @@ export default function Home() {
 
   function openEditOrder(order: Order) {
     setEditingOrderId(order.id);
+    editingOrderVersion.current = order.lastOperation ?? null;
 
     setForm({
       regionId: order.regionId,
@@ -4593,7 +4608,7 @@ export default function Home() {
     setShowForm(true);
   }
 
-  function openAccounting(order: Order) {
+  function openAccounting(order: Order, date?: string) {
     const batchOrders = getAccountingBatchOrders(order, allOrders);
     const form: Record<string, OrderFinance> = {};
     for (const batchOrder of batchOrders) {
@@ -4629,8 +4644,10 @@ export default function Home() {
         form[toAccountingKey(batchOrder.id, date)] = finance;
       }
     }
+    setAccountingJump(date ? { orderId: order.id, date } : null);
     setAccountingPreviewOrder(order);
     setAccountingBatchOrders(batchOrders);
+    accountingVersions.current = new Map(batchOrders.map(item => [item.id, item.lastOperation ?? null]));
     setAccountingOrderMeta(
       Object.fromEntries(
         batchOrders.map((batchOrder) => [
@@ -4660,6 +4677,14 @@ export default function Home() {
     if (!accountingPreviewOrder) return;
     if (accountingAdvanceSyncFailed.current) {
       alert("立替切换结果未能同步到表单。請刷新页面并重新打开财务窗口核对后再保存。");
+      return;
+    }
+    if (accountingBatchOrders.some(item => {
+      const current = getCurrentOrders().find(order => order.id === item.id);
+      return !current || JSON.stringify(current.lastOperation ?? null) !==
+        JSON.stringify(accountingVersions.current.get(item.id) ?? null);
+    })) {
+      alert("訂単已更新，当前财务窗口的内容可能过期。請先保留输入内容，关闭窗口后重新打开核对。");
       return;
     }
 
@@ -4782,6 +4807,13 @@ export default function Home() {
     if (editingOrderId !== null && !orders.some((order) => order.id === editingOrderId)) {
       alert("预约已削除，請关闭窗口后重新操作。");
       return;
+    }
+    if (editingOrderId !== null) {
+      const current = getCurrentOrders().find(order => order.id === editingOrderId);
+      if (!current || JSON.stringify(current.lastOperation ?? null) !== JSON.stringify(editingOrderVersion.current ?? null)) {
+        alert("訂単已更新，当前窗口的内容可能过期。請先保留输入内容，关闭窗口后重新打开核对。");
+        return;
+      }
     }
     const targetRegionId = editingOrderId === null
       ? getRegionForNewRecords()
@@ -5111,6 +5143,14 @@ export default function Home() {
   async function saveAccountingDrivers(keys: string[], name: string, syncPaymentType = false) {
     if (dialogSavingRef.current) return;
     const targets = keys.map(key => ({ key, ...parseAccountingKey(key) }));
+    if (targets.some(({ orderId }) => {
+      const current = getCurrentOrders().find(order => order.id === orderId);
+      return !current || JSON.stringify(current.lastOperation ?? null) !==
+        JSON.stringify(accountingVersions.current.get(orderId) ?? null);
+    })) {
+      alert("訂単已更新，請保留当前输入并重新打开财务窗口核对。");
+      return;
+    }
     if (targets.some(({ orderId, date }) => !allOrders.some(order => order.id === orderId &&
       getOrderDateKeys(order).includes(date)))) {
       alert("訂単或用車日期已变化，請关闭财务窗口后重新打开。");
@@ -5163,6 +5203,10 @@ export default function Home() {
       return { ...order, financeByDate };
     }));
     await finishDialogSave([waitForOrders()], () => {
+      for (const { orderId } of targets) {
+        const order = getCurrentOrders().find(item => item.id === orderId);
+        if (order) accountingVersions.current.set(orderId, order.lastOperation ?? null);
+      }
       setAccountingForm(current => Object.fromEntries(Object.entries(current).map(([key, finance]) => {
         if (!keys.includes(key)) return [key, finance];
         return [key, syncPaymentType
@@ -5584,6 +5628,9 @@ export default function Home() {
                 heading: "text-amber-700",
                 items: [
                   { id: "orderFinance", label: "経理統計", icon: "finance" },
+                  ...(currentProfile.role === "admin"
+                    ? [{ id: "advanceReview" as const, label: "立替审核", icon: "audit" }]
+                    : []),
                   { id: "driverFinance", label: "給料統計", icon: "salary" },
                   { id: "driverPayments", label: "支払管理", icon: "finance" },
                   ...(canViewVehicleAndBalanceReports
@@ -5651,6 +5698,20 @@ export default function Home() {
           {activeView === "advanceReviewHistory" && currentProfile.role === "admin" && (
             <AdvanceReviewHistory key={activeRegionId} initialMonth={financeMonth}
               regionId={activeRegionId === ALL_REGIONS_ID ? "" : activeRegionId} />
+          )}
+          {activeView === "advanceReview" && currentProfile.role === "admin" && (
+            <FinanceSummaryPanel title="立替审核" month={financeMonth} onMonthChange={setFinanceMonth}
+              description="按申報服务月份查看当前地域的待审核立替、燃油及超時；点击日期可查看訂単财务。">
+              <OrderFinanceReviewProvider key={`${financeMonth}-${activeRegionId}`} month={financeMonth}
+                enabled blocked={pendingSaveCount > 0 || Boolean(persistenceError)}
+                onApproved={refreshApprovedOrderFinance}>
+                <OrderFinanceReviewList orders={orders} onOpenOrder={(orderId, date) => {
+                  const order = orders.find(item => item.id === orderId);
+                  if (!order) { alert("訂単不存在或当前地域不可访问，請刷新后重试。"); return; }
+                  openAccounting(order, date);
+                }} />
+              </OrderFinanceReviewProvider>
+            </FinanceSummaryPanel>
           )}
           {activeView === "login" && currentProfile?.role === "admin" && (
             <div className="login-management p-4 md:p-6">
@@ -5886,9 +5947,6 @@ export default function Home() {
           )}
 
           {activeView === "orderFinance" && (
-            <OrderFinanceReviewProvider key={`${financeMonth}-${activeRegionId}`} month={financeMonth}
-              enabled={currentProfile.role === "admin"} blocked={pendingSaveCount > 0 || Boolean(persistenceError)}
-              onApproved={refreshApprovedOrderFinance}>
             <FinanceSummaryPanel
               title="経理統計"
               month={financeMonth}
@@ -5962,7 +6020,6 @@ export default function Home() {
                 </>
               }
             >
-              <OrderFinanceReviewList orders={orders} />
               <div className="mb-4 grid gap-3 sm:grid-cols-3">
                 <div className="rounded-lg border border-blue-200 bg-blue-50 px-5 py-4">
                   <p className="text-sm font-semibold text-blue-800">総請求金額</p>
@@ -6091,7 +6148,6 @@ export default function Home() {
                 </table>
               </div>
             </FinanceSummaryPanel>
-            </OrderFinanceReviewProvider>
           )}
 
           {activeView === "driverFinance" && (
@@ -11131,11 +11187,15 @@ export default function Home() {
                 return (
                   <section
                     key={financeKey}
-                    className={`rounded-lg border bg-white p-4 ${isAccountingBatch && financeOrder.id === accountingPreviewOrder.id ? "border-blue-500 ring-1 ring-blue-300" : ""}`}
+                    id={`accounting-day-${financeOrder.id}-${date}`}
+                    className={`scroll-mt-24 rounded-lg border bg-white p-4 ${isAccountingBatch && financeOrder.id === accountingPreviewOrder.id ? "border-blue-500 ring-1 ring-blue-300" : ""}`}
                   >
                     <div className="accounting-day-header mb-4 grid grid-cols-1 gap-2 border-b pb-3 md:grid-cols-[auto_minmax(0,1fr)_auto] md:items-center">
                       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                         <h3 className="font-semibold">{formatOrderDate(date)}</h3>
+                        <OrderAdvanceExportButton orderId={financeOrder.id} date={date}
+                          blocked={dialogSaving || pendingSaveCount > 0 || Boolean(persistenceError) ||
+                            JSON.stringify(accountingForm) !== JSON.stringify(accountingFormBaseline)} />
                         {isAccountingBatch && financeOrder.time && (
                           <span className="font-semibold text-gray-700">{financeOrder.time}</span>
                         )}
@@ -11158,9 +11218,6 @@ export default function Home() {
                       {date === financeOrder.date && (
                         <div className="min-w-0 text-center">
                           <span className="text-lg font-bold text-gray-900">{financeOrder.customer || "未填写"}</span>
-                          <OrderAdvanceExportButton orderId={financeOrder.id}
-                            blocked={dialogSaving || pendingSaveCount > 0 || Boolean(persistenceError) ||
-                              JSON.stringify(accountingForm) !== JSON.stringify(accountingFormBaseline)} />
                         </div>
                       )}
                       <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm text-gray-600 md:justify-end">
@@ -11483,18 +11540,30 @@ export default function Home() {
                                       }}
                                       onChanged={async signal => {
                                         const before = accountingForm;
+                                        const priorOrder = getCurrentOrders().find(order => order.id === financeOrder.id);
                                         accountingAdvanceSyncFailed.current = true;
                                         let refreshed: Order[] = [];
                                         await refreshApprovedOrderFinance(signal, orders => { refreshed = orders; });
                                         if (signal.aborted) return;
                                         if (accountingFormCurrent.current !== before)
                                           throw new Error("财务表单有新的修改，請刷新核对切换结果。");
-                                        const updated = refreshed?.find(order => order.id === financeOrder.id)?.financeByDate?.[date];
-                                        if (!updated) throw new Error("未能读取切换后的当天财务。");
+                                        const updatedOrder = refreshed.find(order => order.id === financeOrder.id);
+                                        const updated = updatedOrder?.financeByDate?.[date];
+                                        const prior = priorOrder?.financeByDate?.[date];
+                                        if (!updatedOrder || !updated || !priorOrder || !prior ||
+                                          JSON.stringify(priorOrder.lastOperation ?? null) !==
+                                            JSON.stringify(accountingVersions.current.get(financeOrder.id) ?? null) ||
+                                          getOrderUndoValue(priorOrder) !== getOrderUndoValue({
+                                            ...updatedOrder, financeByDate: { ...updatedOrder.financeByDate,
+                                              [date]: { ...updated, driverAdvanceCompanyReport: prior.driverAdvanceCompanyReport,
+                                                driverAdvanceTripReport: prior.driverAdvanceTripReport } },
+                                          }))
+                                          throw new Error("訂単其他内容已变化，請重新打开财务窗口核对。");
                                         const next = { ...before, [financeKey]: { ...before[financeKey],
                                           driverAdvanceCompanyReport: updated.driverAdvanceCompanyReport,
                                           driverAdvanceTripReport: updated.driverAdvanceTripReport } };
                                         setAccountingFormBaseline(next);
+                                        accountingVersions.current.set(financeOrder.id, updatedOrder.lastOperation ?? null);
                                         accountingAdvanceSyncFailed.current = false;
                                         setAccountingForm(next);
                                       }} />

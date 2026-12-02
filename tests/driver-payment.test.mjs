@@ -12,7 +12,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 const require = createRequire(import.meta.url);
 const root = fileURLToPath(new URL("..", import.meta.url));
 function load(relative, mocks = {}, globals = {}) {
-  const filename = path.join(root, relative);
+  const filename = path.join(root, ...relative.split(/[\\/]/));
   const compiled = { exports: {} };
   vm.runInNewContext(ts.transpileModule(readFileSync(filename, "utf8"), {
     compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
@@ -20,7 +20,7 @@ function load(relative, mocks = {}, globals = {}) {
   }).outputText, { module: compiled, exports: compiled.exports, Date, Intl, Blob, Uint8Array, Error, DOMException,
     console: { error() {} },
     require: name => Object.hasOwn(mocks, name) ? mocks[name] :
-      name.startsWith("@/") ? load(name.slice(2).replaceAll("/", "\\") +
+      name.startsWith("@/") ? load(name.slice(2) +
         (name.startsWith("@/components/") ? ".tsx" : ".ts"), mocks, globals) : require(name),
     ...globals,
   });
@@ -95,7 +95,7 @@ test("invoice separates remuneration and advances, escapes all entered text and 
   assert.match(html, /<div>〒001-2345<\/div><div>&lt;b&gt;住所/);
   assert.doesNotMatch(html, /Issuer &lt;Company&gt;/);
   assert.match(html, /<div class="details-value">11月分業務委託<\/div>/);
-  assert.match(html, /2026\/11\/30/);
+  assert.match(html, /<span>No<\/span><span>1115<\/span><span>請求日<\/span><span>2026\/12\/01<\/span>/);
   for (const label of ["摘要", "数量", "単位", "単価", "金額", "備考"]) assert.ok(html.includes(label));
   assert.match(html, /background:#eaf3ff/);
   assert.doesNotMatch(html, /background:#333|background:#000/);
@@ -109,16 +109,26 @@ test("invoice separates remuneration and advances, escapes all entered text and 
   assert.doesNotThrow(() => payments.validatePaymentInvoiceDownload(invoice));
 });
 
-test("invoice deadlines add one calendar month to the issue date with month-end clamping", () => {
-  for (const [issuedDate, expected] of [["2026-11-30", "2026/12/30"], ["2026-12-31", "2027/1/31"],
-    ["2026-01-31", "2026/2/28"], ["2028-01-31", "2028/2/29"], ["2026-03-31", "2026/4/30"],
-    ["2026-11-13", "2026/12/13"]]) {
-    const html = payments.buildDriverPaymentInvoiceHtml({ ...makeInvoice(), issuedDate });
-    assert.ok(html.includes(`<div class="details-label">支払期限</div><div class="details-value">${expected}</div>`), issuedDate);
+test("payment invoice number and issue date derive from the service month", () => {
+  for (const [month, number, date] of [
+    ["2026-01", "0115", "2026/02/01"],
+    ["2026-11", "1115", "2026/12/01"],
+    ["2026-12", "1215", "2027/01/01"],
+  ]) {
+    const html = payments.buildDriverPaymentInvoiceHtml({ ...makeInvoice(), month });
+    assert.ok(html.includes(`<span>No</span><span>${number}</span><span>請求日</span><span>${date}</span>`));
+  }
+  assert.throws(() => payments.buildDriverPaymentInvoiceHtml({ ...makeInvoice(), month: "9999-12" }), /請求日/);
+});
+
+test("invoice deadlines are the final day of the month after the payment month", () => {
+  for (const [month, expected] of [["2026-11", "2026/12/31"], ["2026-12", "2027/01/31"],
+    ["2026-01", "2026/02/28"], ["2028-01", "2028/02/29"], ["2026-03", "2026/04/30"]]) {
+    const html = payments.buildDriverPaymentInvoiceHtml({ ...makeInvoice(), month, issuedDate: "2026-11-13" });
+    assert.ok(html.includes(`<div class="details-label">支払期限</div><div class="details-value">${expected}</div>`), month);
   }
   assert.match(payments.buildDriverPaymentInvoiceHtml({ ...makeInvoice(), month: "2027-01" }),
     /<div class="details-value">1月分業務委託<\/div>/);
-  assert.throws(() => payments.buildDriverPaymentInvoiceHtml({ ...makeInvoice(), issuedDate: "9999-12-31" }), /有效日期范围/);
 });
 
 test("invoice combines all wages, keeps each signed manual item and advances separate, with no total change", () => {
@@ -334,7 +344,7 @@ test("payment driver cards hide zero-only drivers and support live fuzzy name, r
   assert.ok(h.label("支払運転士：立替のみ"));
   assert.ok(h.label("支払運転士：Adjustment only"));
   if (process.env.PAYMENT_CARDS_LAYOUT_FILE) {
-    const cssDir = path.join(root, ".next\\static\\chunks");
+    const cssDir = path.join(root, ".next", "static", "chunks");
     const css = readdirSync(cssDir).filter(file => file.endsWith(".css")).map(file => readFileSync(path.join(cssDir, file), "utf8")).join("\n");
     writeFileSync(process.env.PAYMENT_CARDS_LAYOUT_FILE, `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><style>${css}</style><main class="dashboard">${renderToStaticMarkup(h.render())}</main>`);
   }
@@ -491,7 +501,7 @@ test("manual editing preserves the original salary company while new items use d
 });
 
 test("parent shared-item saves reject stale edits and synchronize salary drafts only after persistence succeeds", async () => {
-  const source = readFileSync(path.join(root, "app\\page.tsx"), "utf8");
+  const source = readFileSync(path.join(root, "app", "page.tsx"), "utf8");
   const ast = ts.createSourceFile("page.tsx", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   let handler, monthHandler;
   const visit = node => {
@@ -556,7 +566,7 @@ test("preview is sandboxed and payment management is directly after salary stati
   const frame = walk(h.render()).find(node => node.type === "iframe");
   assert.equal(frame.props.sandbox, "");
   assert.match(frame.props.srcDoc, /請求書/);
-  const source = readFileSync(path.join(root, "app\\page.tsx"), "utf8");
+  const source = readFileSync(path.join(root, "app", "page.tsx"), "utf8");
   assert.match(source, /id: "driverFinance", label: "給料統計"[\s\S]*?id: "driverPayments", label: "支払管理"/);
   const start = source.indexOf('{activeView === "driverPayments"');
   const end = source.indexOf('{activeView === "vehicleFinance"', start);

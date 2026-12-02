@@ -4,14 +4,16 @@ import fs from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
 
-function harness({ cancel = false, existing = false, overwrite = true, failAt = -1, supported = true, canvasHeight = 900 } = {}) {
+function harness({ cancel = false, existing = false, overwrite = true, failAt = -1, renderFail = false, supported = true, canvasHeight = 900,
+  cloneBlocks = [] } = {}) {
   const writes = [], notices = [], images = [];
   let addedPages = 0;
-  let removed = 0, pickers = 0, renders = 0;
+  let removed = 0, stylesRemoved = 0, activeStyle, pickers = 0, renders = 0;
   const content = {
     getBoundingClientRect: () => ({ width: 720, top: 0 }),
     querySelectorAll: () => [],
   };
+  const clonedContent = { ...content, querySelectorAll: () => cloneBlocks.map(block => ({ getBoundingClientRect: () => block })) };
   const doc = {
     open() {}, write(html) { assert.match(html, /daily/); }, close() {},
     fonts: { ready: Promise.resolve() },
@@ -46,14 +48,22 @@ function harness({ cancel = false, existing = false, overwrite = true, failAt = 
     } } : {},
     document: {
       body: { appendChild() {} },
+      head: { appendChild(style) { activeStyle = style; } },
       createElement: (tag) => tag === "iframe" ?
         { contentDocument: doc, style: {}, remove() { removed++; } } :
+        tag === "style" ? { textContent: "", remove() { stylesRemoved++; activeStyle = undefined; } } :
         { getContext: () => ({ drawImage() {} }), toDataURL: () => "data:image/png;base64,AA==" },
     },
     alert: (message) => notices.push(message), confirm: () => overwrite,
     require: (name) => {
       if (name === "@/lib/driver-wage-print") return { buildDriverWagePrintHtml: () => "daily" };
-      if (name === "html2canvas") return { default: async () => { renders++; return { width: 1440, height: canvasHeight }; } };
+      if (name === "html2canvas") return { default: async (_content, options) => {
+        renders++;
+        assert.match(activeStyle.textContent, /line-height: normal/);
+        assert.match(activeStyle.textContent, /display: inline/);
+        if (renderFail) throw new Error("Render failed");
+        options.onclone(doc, clonedContent); return { width: 1440, height: canvasHeight };
+      } };
       if (name === "jspdf") return { jsPDF: class {
         addPage() { addedPages++; }
         addImage(_data, _format, x, y, width, height) { images.push({ x, y, width, height }); }
@@ -67,7 +77,7 @@ function harness({ cancel = false, existing = false, overwrite = true, failAt = 
     compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS },
   }).outputText, context);
   return { ...compiledModule.exports, writes, notices, images, addedPages: () => addedPages,
-    metrics: () => ({ removed, pickers, renders }) };
+    metrics: () => ({ removed, pickers, renders }), stylesRemoved: () => stylesRemoved };
 }
 
 const data = Array.from({ length: 10 }, (_, index) => ({
@@ -101,12 +111,44 @@ test("partial download failures report saved count and clean up rendering frames
   assert.equal(h.notices.length, 0);
 });
 
+test("font measurement styling is removed even if PDF rendering fails", async () => {
+  const h = harness({ renderFail: true });
+  await assert.rejects(h.renderDriverWagePdf(data[0]), /Render failed/);
+  assert.equal(h.stylesRemoved(), 1);
+  assert.equal(h.metrics().removed, 1);
+});
+
 test("PDF pagination moves whole rows and preserves the full long document", () => {
   const h = harness();
   const breaks = Array.from(h.wagePdfPageBreaks(3100, 1000, [
     { top: 950, bottom: 1050 }, { top: 1900, bottom: 2000 },
   ]));
   assert.deepEqual(breaks, [0, 950, 1900, 2900, 3100]);
+});
+
+test("a rounding difference at the canvas bottom does not move a fitting footer to a new page", () => {
+  const h = harness();
+  assert.deepEqual(Array.from(h.wagePdfPageBreaks(900, 1000, [{ top: 800, bottom: 901 }])), [0, 900]);
+  assert.deepEqual(Array.from(h.wagePdfPageBreaks(1900, 1000, [{ top: 1800, bottom: 1901 }])), [0, 1000, 1900]);
+});
+
+test("PDF row breaks use cloned render geometry rather than the original DOM", async () => {
+  const h = harness({ canvasHeight: 3000, cloneBlocks: [{ top: 1000, bottom: 1100 }] });
+  await h.renderDriverWagePdf(data[0]);
+  assert.equal(h.images.length, 2);
+  assert.ok(Math.abs(h.images[0].height - 2000 * 190 / 1440) < 0.001);
+});
+
+test("daily PDF reserves at least 130mm on the final page without shrinking its content", async () => {
+  for (const [height, extraPages] of [[1152, 0], [1153, 1]]) {
+    const h = harness({ canvasHeight: height });
+    await h.renderPaymentDocumentPdf("daily", { topMarginMm: 5, minimumFinalPageSpaceMm: 130 });
+    assert.equal(h.addedPages(), extraPages);
+    assert.equal(h.images[0].y, 5);
+    assert.equal(h.images[0].width, 190);
+  }
+  const h = harness();
+  await assert.rejects(h.renderPaymentDocumentPdf("daily", { minimumFinalPageSpaceMm: 288 }), /尺寸无效/);
 });
 
 test("long wage PDFs use multiple A4 pages at fixed readable width, not whole-month shrink-to-fit", async () => {

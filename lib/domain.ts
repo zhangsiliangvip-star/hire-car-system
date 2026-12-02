@@ -13,6 +13,7 @@ export type ActiveView =
   | "orders"
   | "operations"
   | "orderFinance"
+  | "advanceReview"
   | "driverFinance"
   | "driverPayments"
   | "vehicleFinance"

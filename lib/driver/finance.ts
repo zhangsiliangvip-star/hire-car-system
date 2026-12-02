@@ -26,7 +26,7 @@ export const financeSubmissionSchema = z.object({
 export const financeClaimSchema = z.object({
   claimId: z.uuid().optional(),
   assignmentId: z.uuid(), version: z.number().int().positive(),
-  historical: z.boolean().optional(),
+  historical: z.boolean().optional(), legacyUnverified: z.boolean().optional(),
   category: financeCategorySchema,
   status: z.enum(["pending", "approved", "rejected"]),
   expenses: z.array(expenseSchema).max(50), overtimeHours: z.number(),

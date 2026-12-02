@@ -169,6 +169,7 @@ export type Database = {
     };
     Views: Record<string, never>;
     Functions: {
+      save_orders_if_unchanged: { Args: { entries: Json }; Returns: Json };
       staff_operation_reports: { Args: { target_month: string; target_region: string | null }; Returns: Json };
       staff_operation_report_command: { Args: { command: Json }; Returns: Json };
       admin_driver_logins: { Args: Record<string, never>; Returns: Json };
@@ -196,6 +197,7 @@ export type Database = {
       admin_driver_finance: { Args: { target_month: string }; Returns: Json };
       driver_daily_fuel_data: { Args: { target_month: string }; Returns: Json };
       submit_driver_daily_fuel: { Args: { target_date: string; target_assignment: string; expected_version: number; target_request: string; amount: number; receipts: Json }; Returns: Json };
+      submit_driver_fuel_item: { Args: { target_date: string; target_assignment: string; target_fuel: string | null; expected_version: number; target_request: string; amount: number; receipts: Json }; Returns: Json };
       admin_driver_daily_fuel: { Args: { target_month: string }; Returns: Json };
       review_driver_daily_fuel: { Args: { target_fuel: string; expected_version: number; decision: string; note: string }; Returns: Json };
       review_driver_finance: { Args: { target_assignment: string; target_category: string; expected_version: number; decision: string; note: string }; Returns: Json };
@@ -308,6 +310,17 @@ export type Database = {
       };
       staff_order_advances: {
         Args: { target_order: string; target_date: string };
+        Returns: Json;
+      };
+      staff_order_advance_state: {
+        Args: { target_order: string; target_date: string };
+        Returns: Json;
+      };
+      admin_mutate_order_advance: {
+        Args: { target_order: string; target_date: string; action: string; source: string;
+          target_claim: string | null; target_item: string; expected_version: number | null;
+          target_category: string | null; new_detail: string | null; new_amount: number | null;
+          new_receipts: Json; expected_state: Json };
         Returns: Json;
       };
       staff_order_advance_export: {

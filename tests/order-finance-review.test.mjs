@@ -86,6 +86,35 @@ test("pending order API is test/admin-only, strict by month, and never accepts r
     assert.equal((await api(options).GET(request("?month=2026-10"))).status, 503);
 });
 
+test("review list links each pending service date to the matching order accounting", () => {
+  const links = [];
+  const opened = [];
+  const runtime = require("react/jsx-runtime");
+  function capture(create) {
+    return (type, input, ...rest) => {
+      if (type === "button" && typeof input?.onClick === "function" &&
+        Array.isArray(input.children) && input.children.includes(" · 查看訂単财务")) links.push(input.onClick);
+      return create(type, input, ...rest);
+    };
+  }
+  const { OrderFinanceReviewList } = load("components/order-finance-review.tsx", {
+    react: { ...React, useContext: () => ({ data: { enabled: true, rows }, busy: false, blocked: false, open() {} }) },
+    "react/jsx-runtime": { ...runtime, jsx: capture(runtime.jsx), jsxs: capture(runtime.jsxs) },
+    "@/lib/driver/order-review": reviewSchemas, "@/lib/driver/finance": finance,
+    "@/lib/driver/fuel": fuel, "@/lib/driver/order-receipts": receiptSchemas,
+    "@/components/order-receipts": {}, "./order-receipts.module.css": { default: {} },
+    "@/lib/supabase/browser": {},
+  });
+  const html = renderToStaticMarkup(React.createElement(OrderFinanceReviewList, {
+    orders: [{ id, customer: "Test order" }], onOpenOrder: (...args) => opened.push(args),
+  }));
+  assert.match(html, /Test order/);
+  assert.doesNotMatch(html, /Other driver/);
+  assert.equal(links.length, 2);
+  links[1]();
+  assert.deepEqual(opened, [[id, "2026-10-26"]]);
+});
+
 function controller({ mode = "ok", blocked = false } = {}) {
   const states = [{ enabled: true, rows: structuredClone(rows) }, "", "", { orderId: id, name: "Test order" }, false, 0];
   const refs = []; const effects = []; let cursor; let refCursor; let props; let context;

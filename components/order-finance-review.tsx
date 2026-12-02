@@ -355,13 +355,15 @@ export function OrderFinanceReviewButton({ orderId, name }: { orderId: string; n
     onClick={() => context.open(orderId, name)}>運転士申報待审核 {count} 项</button>;
 }
 
-export function OrderFinanceReviewList({ orders }: { orders: { id: string; customer: string }[] }) {
+export function OrderFinanceReviewList({ orders, onOpenOrder }: {
+  orders: { id: string; customer: string }[]; onOpenOrder: (orderId: string, date: string) => void;
+}) {
   const context = useContext(Context);
   if (!context?.data?.enabled) return null;
   const rows = context.data.rows;
   const pendingIds = new Set(rows.map(row => row.orderId));
   const pendingOrders = orders.filter(order => pendingIds.has(order.id));
-  if (!pendingOrders.length) return null;
+  if (!pendingOrders.length) return <p className="rounded border bg-white p-4 text-sm text-gray-500">本月当前地域没有待审核申報。</p>;
   return <section className="mb-4 rounded-lg border border-amber-200 bg-amber-50 px-5 py-4"
     aria-label="運転士申報待审核">
     <h3 className="text-sm font-semibold text-amber-900">運転士申報待审核</h3>
@@ -369,8 +371,12 @@ export function OrderFinanceReviewList({ orders }: { orders: { id: string; custo
     <div className="mt-2 flex flex-wrap gap-x-6 gap-y-2">
       {pendingOrders.map(order => <div key={order.id}>
         <span className="text-sm font-medium text-gray-900">{order.customer || "未填写"}</span>
-        <p className="text-xs text-gray-600">{[...new Set(rows
-          .filter(row => row.orderId === order.id).map(row => `${row.date} · ${row.driverName}`))].join("、")}</p>
+        <div className="text-xs text-gray-600">{[...new Map(rows
+          .filter(row => row.orderId === order.id).map(row => [`${row.date}-${row.driverName}`, row])).values()]
+          .map(row => <p key={`${row.date}-${row.driverName}`}>
+            <button type="button" className="text-blue-700 hover:underline"
+              onClick={() => onOpenOrder(order.id, row.date)}>{row.date} · {row.driverName} · 查看訂単财务</button>
+          </p>)}</div>
         <OrderFinanceReviewButton orderId={order.id} name={order.customer || "未填写"} />
       </div>)}
     </div>

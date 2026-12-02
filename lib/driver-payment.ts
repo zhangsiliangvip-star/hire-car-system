@@ -116,13 +116,13 @@ export function buildDriverPaymentInvoiceHtml(invoice: DriverPaymentInvoice) {
     throw new Error("請求書明细与支付总额不一致，請核对数据后重新生成。");
   }
   const monthNumber = Number(month.split("-")[1]);
-  const invoiceDate = issuedDate.split("-").map(Number).join("/");
-  const due = new Date(`${issuedDate}T00:00:00Z`);
-  const issuedDay = due.getUTCDate();
-  due.setUTCMonth(due.getUTCMonth() + 2, 0);
-  due.setUTCDate(Math.min(issuedDay, due.getUTCDate()));
-  if (due.getUTCFullYear() > 9999) throw new Error("支払期限超出有效日期范围，請调整発行日。");
-  const dueDate = `${due.getUTCFullYear()}/${due.getUTCMonth() + 1}/${due.getUTCDate()}`;
+  const [serviceYear, serviceMonth] = month.split("-").map(Number);
+  const invoiceYear = serviceMonth === 12 ? serviceYear + 1 : serviceYear;
+  if (invoiceYear > 9999) throw new Error("請求日超出有效日期范围，請调整支付月份。");
+  const invoiceDate = `${invoiceYear}/${String(serviceMonth === 12 ? 1 : serviceMonth + 1).padStart(2, "0")}/01`;
+  const due = new Date(`${invoiceDate.replaceAll("/", "-")}T00:00:00Z`);
+  due.setUTCMonth(due.getUTCMonth() + 1, 0);
+  const dueDate = `${due.getUTCFullYear()}/${String(due.getUTCMonth() + 1).padStart(2, "0")}/${String(due.getUTCDate()).padStart(2, "0")}`;
   const address = splitDriverAddress(driver.address, driver.postalCode);
   const driverAddress = address.address.split(/\r?\n/).map(escape).join("<br>");
   const bank = `${escape(driver.bankName || "銀行未登録")} ${escape(driver.bankBranch || "支店未登録")} ` +
@@ -156,7 +156,7 @@ export function buildDriverPaymentInvoiceHtml(invoice: DriverPaymentInvoice) {
   .notes{margin-top:22px}.notes h2{font-size:13px;font-weight:400;text-align:center;color:#1e40af;background:#eaf3ff;margin:0;padding:2px}
   </style></head><body><div class="sheet"><article class="content">
   <h1>請求書</h1><header><h2 class="payer">${escape(company.name)} 御中</h2>
-  <div class="invoice-meta"><span>No</span><span></span><span>請求日</span><span>${invoiceDate}</span></div></header>
+  <div class="invoice-meta"><span>No</span><span>${month.slice(5)}15</span><span>請求日</span><span>${invoiceDate}</span></div></header>
   <div class="intro"><div><p class="request-message">下記のとおり、御請求申し上げます。</p>
   <div class="details"><div class="details-label">件名</div><div class="details-value">${monthNumber}月分業務委託</div>
   <div class="details-label">支払期限</div><div class="details-value">${dueDate}</div>

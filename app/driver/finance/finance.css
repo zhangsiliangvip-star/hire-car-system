@@ -1,5 +1,9 @@
 .driver-finance .finance-fields{border:0;padding:0;min-width:0;margin:0}
 .driver-finance .finance-expense{border-top:1px solid #dbe5dd;padding:12px 0}
+.driver-finance .finance-status{border-radius:10px;padding:12px;margin:12px 0}
+.driver-finance .finance-status-approved{background:#e5f4e9}
+.driver-finance .finance-status-pending{background:#fff5cf}
+.driver-finance .finance-status-rejected{background:#ffebeb}
 .driver-finance .finance-expense h3{font-size:14px;font-weight:600}
 .driver-finance .driver-field{margin:12px 0}
 .driver-finance .driver-field input{padding:10px;width:100%;min-height:42px}
