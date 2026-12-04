@@ -11,14 +11,21 @@ const pageSchema = z.object({
     id: z.string().uuid(), occurred_at: z.string(), actor_id: z.string().uuid().nullable(),
     actor_name: z.string(), region_id: z.string().uuid().nullable(),
     table_name: z.enum(auditTableNames), record_id: z.string().uuid(), record_label: z.string(),
-    action: z.enum(["INSERT", "UPDATE", "DELETE"]),
+    action: z.enum(["INSERT", "UPDATE", "DELETE", "RESTORE"]),
     before_data: z.record(z.string(), z.json()).nullable(),
     after_data: z.record(z.string(), z.json()).nullable(),
+    recovery_id: z.string().uuid().nullable(),
+    recovery_expires_at: z.string().nullable(),
+    restored_from_log_id: z.string().uuid().nullable(),
+    recovery_status: z.enum(["available", "expired", "restored", "unavailable"]).nullable(),
   })),
   hasNext: z.boolean(), page: z.number().int(),
 });
 
-const actionLabels = { INSERT: "新增", UPDATE: "修改", DELETE: "削除" } as const;
+const actionLabels = { INSERT: "新增", UPDATE: "修改", DELETE: "削除", RESTORE: "恢复" } as const;
+type AuditHistoryLog = AuditLog & {
+  recovery_status: "available" | "expired" | "restored" | "unavailable" | null;
+};
 
 function displayValue(value: AuditValue | undefined) {
   if (value === undefined) return "（不存在）";
@@ -32,9 +39,13 @@ export function AuditHistory({ regions, regionId }: { regions: Region[]; regionI
     table: "", action: "", actor: "", region: regionId, start: "", end: "", record: "", page: 1,
   });
   const [refresh, setRefresh] = useState(0);
-  const [result, setResult] = useState<{ logs: AuditLog[]; hasNext: boolean } | null>(null);
+  const [result, setResult] = useState<{ logs: AuditHistoryLog[]; hasNext: boolean } | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
+  const [pendingRestore, setPendingRestore] = useState<AuditHistoryLog | null>(null);
+  const [restorePassword, setRestorePassword] = useState("");
+  const [restoreError, setRestoreError] = useState("");
+  const [restoring, setRestoring] = useState(false);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -68,6 +79,32 @@ export function AuditHistory({ regions, regionId }: { regions: Region[]; regionI
   function changeFilter(key: Exclude<keyof typeof filters, "page">, value: string) {
     setFilters((previous) => ({ ...previous, [key]: value, page: 1 }));
   }
+
+  async function restoreRecord() {
+    if (!pendingRestore || restoring) return;
+    setRestoring(true);
+    setRestoreError("");
+    try {
+      const response = await fetch("/api/admin/audit/restore", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ auditLogId: pendingRestore.id, deletePassword: restorePassword }),
+      });
+      const payload = await readJsonSafely(response);
+      if (!response.ok) {
+        throw new Error(buildApiErrorMessage(response, payload, "恢复記録失败。"));
+      }
+      setPendingRestore(null);
+      setRestorePassword("");
+      setRefresh(value => value + 1);
+    } catch (caught) {
+      console.error("Failed to restore audit record.", caught);
+      setRestoreError(caught instanceof Error ? caught.message : "恢复記録失败。");
+    } finally {
+      setRestoring(false);
+    }
+  }
+
   const controlClass = "mt-1 block w-full rounded border bg-white px-3 py-2 text-sm";
 
   return (
@@ -134,6 +171,38 @@ export function AuditHistory({ regions, regionId }: { regions: Region[]; regionI
                 <p className="my-3 break-all text-xs text-gray-500">
                   記録编号：{log.record_id}　操作账号编号：{log.actor_id ?? "系统操作"}
                 </p>
+                {log.action === "DELETE" && (
+                  <div className="mb-3 flex flex-wrap items-center gap-3 text-sm">
+                    {log.recovery_status === "available" ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPendingRestore(log);
+                            setRestorePassword("");
+                            setRestoreError("");
+                          }}
+                          className="rounded border border-emerald-300 bg-emerald-50 px-3 py-1.5 font-semibold text-emerald-800 hover:bg-emerald-100"
+                        >
+                          密码确认并恢复
+                        </button>
+                        {log.recovery_expires_at && (
+                          <span className="text-gray-500">
+                            可恢复至 {formatAuditTime(log.recovery_expires_at)}
+                          </span>
+                        )}
+                      </>
+                    ) : (
+                      <span className="text-gray-500">
+                        {log.recovery_status === "restored"
+                          ? "已恢复"
+                          : log.recovery_status === "expired"
+                            ? "恢复期限已过"
+                            : "此删除记录没有完整的可恢复快照"}
+                      </span>
+                    )}
+                  </div>
+                )}
                 <div className="overflow-x-auto">
                   <table className="w-full table-fixed text-left text-sm">
                     <thead className="bg-gray-50"><tr><th className="w-1/4 p-2">字段</th><th className="p-2">操作前</th><th className="p-2">操作后</th></tr></thead>
@@ -159,6 +228,55 @@ export function AuditHistory({ regions, regionId }: { regions: Region[]; regionI
               className="rounded border bg-white px-3 py-2 disabled:opacity-40">下一页</button>
           </div>
         </>
+      )}
+      {pendingRestore && (
+        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/50 p-4">
+          <section
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="audit-restore-title"
+            className="w-full max-w-md rounded-xl bg-white p-5 shadow-2xl"
+          >
+            <h2 id="audit-restore-title" className="text-lg font-bold">恢复已删除记录</h2>
+            <p className="mt-2 text-sm text-gray-600">
+              将恢复「{pendingRestore.record_label}」及本次删除的关联数据。若数据已重新建立或关联冲突，系统会拒绝覆盖。
+            </p>
+            <label htmlFor="audit-restore-password" className="mt-4 block text-sm font-medium">
+              删除专用密码
+            </label>
+            <input
+              id="audit-restore-password"
+              type="password"
+              autoComplete="current-password"
+              value={restorePassword}
+              onChange={event => setRestorePassword(event.target.value)}
+              className="mt-1 block w-full rounded border px-3 py-2"
+            />
+            {restoreError && <p role="alert" className="mt-3 text-sm text-red-700">{restoreError}</p>}
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={restoring}
+                onClick={() => {
+                  setPendingRestore(null);
+                  setRestorePassword("");
+                  setRestoreError("");
+                }}
+                className="rounded border px-3 py-2 text-sm disabled:opacity-50"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                disabled={restoring || !restorePassword}
+                onClick={() => void restoreRecord()}
+                className="rounded bg-emerald-700 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50"
+              >
+                {restoring ? "正在恢复…" : "确认恢复"}
+              </button>
+            </div>
+          </section>
+        </div>
       )}
     </div>
   );
