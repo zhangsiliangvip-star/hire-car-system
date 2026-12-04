@@ -739,6 +739,27 @@ input[type="number"]::-webkit-outer-spin-button {
 .dashboard .list-panel :is(.reservation-list-table, .operations-report-table) tbody tr:hover { background: #eff6ff; }
 .dashboard .list-panel .reservation-list-table th { font-size: 12px; }
 .dashboard .list-panel .reservation-list-table :is(th, td) { padding: 16px 12px; }
+.reservation-sticky-controls {
+  position: sticky;
+  top: 0;
+  z-index: 40;
+  background: #f3f4f6;
+  padding-top: 4px;
+}
+.reservation-list-panel {
+  overflow: visible;
+}
+.reservation-list-sticky-head {
+  position: sticky;
+  top: var(--reservation-controls-height, 0px);
+  z-index: 30;
+  overflow: hidden;
+  border-bottom: 1px solid #e2e8f0;
+  background: #f1f5f9;
+}
+.reservation-list-header-table {
+  will-change: transform;
+}
 .dashboard .list-panel .operations-report-table th { color: #64748b; }
 @media (min-width: 640px) {
   .dashboard .list-panel .management-table :is(th, td) { padding: 16px 12px; }
