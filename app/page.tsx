@@ -1455,6 +1455,19 @@ export default function Home() {
   const [accountingAssignee, setAccountingAssignee] = useState("");
   const [accountingFinanceNote, setAccountingFinanceNote] = useState("");
   const [activeView, setActiveView] = useState<ActiveView>("calendar");
+  const [reservationStickyControlsHeight, setReservationStickyControlsHeight] = useState(0);
+  const reservationStickyControlsRef = useRef<HTMLDivElement>(null);
+  const reservationTableHeaderRef = useRef<HTMLTableElement>(null);
+  useLayoutEffect(() => {
+    if (activeView !== "orders") return;
+    const element = reservationStickyControlsRef.current;
+    if (!element) return;
+    const updateHeight = () => setReservationStickyControlsHeight(element.offsetHeight);
+    updateHeight();
+    const observer = new ResizeObserver(updateHeight);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [activeView]);
   const [canUndoCalendarAction, setCanUndoCalendarAction] = useState(false);
   const [isCalendarUndoing, setIsCalendarUndoing] = useState(false);
   const calendarUndoRef = useRef<{ before: Order[]; after: Order[] } | null>(null);
@@ -7865,20 +7878,42 @@ export default function Home() {
                     const plate = vehicleRecord.plate || "未登记番号";
                     const notes = vehicleRecord.notes || "-";
                     const status = getVehicleDisplayStatus(vehicleRecord);
+                    const canEditVehicle = !vehicleRecord.calendarOnly &&
+                      !vehicleRecord.id.startsWith("unregistered-");
                     return (
                       <div
                         data-calendar-vehicle-content={vehicleRecord.id}
                         className="calendar-vehicle-content flex w-full min-w-0 flex-col items-center text-center"
                       >
-                        <button
-                          type="button"
-                          onClick={() => copyCalendarVehicleField(plate, "車両番号")}
-                          title="点击复制車両番号"
-                          aria-label={`复制車両番号 ${plate}`}
-                          className={`max-w-full break-all text-center text-[13px] font-bold leading-tight tracking-tight hover:text-blue-700 focus:outline-none focus:underline ${vehicleRecord.plate ? "" : "text-gray-400"}`}
-                        >
-                          {plate}
-                        </button>
+                        <div className="flex max-w-full min-w-0 items-center justify-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => !canEditVehicle
+                              ? copyCalendarVehicleField(plate, "車両番号")
+                              : openEditVehicle(vehicleRecord)}
+                            title={!canEditVehicle ? "点击复制車両番号" : "点击编辑車両"}
+                            aria-label={!canEditVehicle
+                              ? `复制車両番号 ${plate}`
+                              : `编辑車両 ${plate}`}
+                            className={`min-w-0 break-all text-center text-[13px] font-bold leading-tight tracking-tight hover:text-blue-700 focus:outline-none focus:underline ${vehicleRecord.plate ? "" : "text-gray-400"}`}
+                          >
+                            {plate}
+                          </button>
+                          {canEditVehicle && (
+                            <button
+                              type="button"
+                              onClick={() => copyCalendarVehicleField(plate, "車両番号")}
+                              title="点击复制車両番号"
+                              aria-label={`复制車両番号 ${plate}`}
+                              className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-slate-400 hover:bg-slate-200 hover:text-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                            >
+                              <svg aria-hidden="true" viewBox="0 0 16 16" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="1.5">
+                                <rect x="5" y="2.5" width="8" height="10" rx="1.2" />
+                                <path d="M3 5.5v7A1.5 1.5 0 0 0 4.5 14h6" />
+                              </svg>
+                            </button>
+                          )}
+                        </div>
                         <button
                           type="button"
                           onClick={() => copyCalendarVehicleField(vehicle, "車名")}
@@ -8311,7 +8346,11 @@ export default function Home() {
           )}
 
           {activeView === "orders" && (
-            <div className="p-3 md:p-4">
+            <div
+              className="reservation-page p-3 md:p-4"
+              style={{ "--reservation-controls-height": `${reservationStickyControlsHeight}px` } as CSSProperties}
+            >
+              <div ref={reservationStickyControlsRef} className="reservation-sticky-controls mb-3">
               <div className="mb-3 flex items-center justify-between gap-3">
                 <div className="flex items-center gap-2">
                   <h2 className="mr-4 text-lg font-bold">予約管理</h2>
@@ -8566,7 +8605,51 @@ export default function Home() {
                   })}
                 </div>
               </div>
-              <div className="list-panel overflow-x-auto border bg-white">
+              </div>
+              <div className="list-panel reservation-list-panel border bg-white">
+                <div className="reservation-list-sticky-head">
+                  <table
+                    ref={reservationTableHeaderRef}
+                    aria-hidden="true"
+                    className="reservation-list-header-table w-full min-w-[1400px] table-fixed text-center text-sm"
+                  >
+                    <colgroup>
+                      <col className="w-[12%]" />
+                      <col className="w-[17%]" />
+                      <col className="w-[11%]" />
+                      <col className="w-[13%]" />
+                      <col className="w-[12%]" />
+                      {selectedReservationFinanceColumns.map(option => (
+                        <col key={option.key} className="w-[11%]" />
+                      ))}
+                      <col className="w-[10%]" />
+                      <col className="w-[14%]" />
+                    </colgroup>
+                    <thead className="bg-gray-100 text-gray-600">
+                      <tr>
+                        <th className="px-2 py-3 font-semibold">用車日期</th>
+                        <th className="px-2 py-3 font-semibold">予約情報</th>
+                        <th className="px-2 py-3 font-semibold">来源</th>
+                        <th className="px-2 py-3 font-semibold">車両</th>
+                        <th className="px-2 py-3 font-semibold">運転士</th>
+                        {selectedReservationFinanceColumns.map(option => (
+                          <th key={option.key} className="px-2 py-3 font-semibold">{option.label}</th>
+                        ))}
+                        <th className="px-2 py-3 font-semibold">請求書状態</th>
+                        <th className="px-2 py-3 font-semibold">操作</th>
+                      </tr>
+                    </thead>
+                  </table>
+                </div>
+                <div
+                  className="reservation-list-scroll overflow-x-auto"
+                  onScroll={(event) => {
+                    if (reservationTableHeaderRef.current) {
+                      reservationTableHeaderRef.current.style.transform =
+                        `translateX(-${event.currentTarget.scrollLeft}px)`;
+                    }
+                  }}
+                >
                 <table className="reservation-list-table w-full min-w-[1400px] table-fixed text-center text-sm" data-table="reservations">
                   <colgroup>
                     <col className="w-[12%]" />
@@ -8580,20 +8663,18 @@ export default function Home() {
                     <col className="w-[10%]" />
                     <col className="w-[14%]" />
                   </colgroup>
-                  <thead className="bg-gray-100 text-gray-600">
+                  <thead className="sr-only">
                     <tr>
-                      <th className="px-2 py-3 font-semibold">用車日期</th>
-                      <th className="px-2 py-3 font-semibold">予約情報</th>
-                      <th className="px-2 py-3 font-semibold">来源</th>
-                      <th className="px-2 py-3 font-semibold">車両</th>
-                      <th className="px-2 py-3 font-semibold">運転士</th>
+                      <th scope="col">用車日期</th>
+                      <th scope="col">予約情報</th>
+                      <th scope="col">来源</th>
+                      <th scope="col">車両</th>
+                      <th scope="col">運転士</th>
                       {selectedReservationFinanceColumns.map(option => (
-                        <th key={option.key} className="px-2 py-3 font-semibold">
-                          {option.label}
-                        </th>
+                        <th key={option.key} scope="col">{option.label}</th>
                       ))}
-                      <th className="px-2 py-3 font-semibold">請求書状態</th>
-                      <th className="px-2 py-3 font-semibold">操作</th>
+                      <th scope="col">請求書状態</th>
+                      <th scope="col">操作</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -8709,6 +8790,7 @@ export default function Home() {
                     )}
                   </tbody>
                 </table>
+                </div>
               </div>
             </div>
           )}

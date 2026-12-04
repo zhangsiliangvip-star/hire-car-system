@@ -22,7 +22,6 @@ import { verifyDeletePassword } from "@/lib/delete-password";
 import { isCompanySealDataUrl, MAX_SEAL_DATA_LENGTH } from "@/lib/company-seal";
 import { toLastOperation, type LastOperation } from "@/lib/audit";
 import { hasValidDriverPayment } from "@/lib/reservation-driver-payment";
-import { createAdminClient } from "@/lib/supabase/admin";
 
 const idSchema = z.string().uuid();
 const dateSchema = z.iso.date();
@@ -749,12 +748,6 @@ function toCompanyRow(
 
 type SavedOperation = { id: string; lastOperation: LastOperation | null };
 type SavedOperationRow = { id: string; last_operation: unknown };
-const orderReceiptCleanupSchema = z.array(z.object({
-  bucket: z.enum(["driver-finance-receipts", "driver-fuel-receipts"]),
-  path: z.string().min(1),
-}).strict());
-
-class OrderReceiptCleanupError extends Error {}
 
 function toSavedOperations(rows: SavedOperationRow[] | null): SavedOperation[] {
   return (rows ?? []).map((row) => ({
@@ -781,22 +774,10 @@ async function applyMutation(
       saved = toSavedOperations(z.array(z.object({ id: idSchema, last_operation: z.unknown() })).parse(data));
     }
     if (mutation.deleteIds.length) {
-      const admin = createAdminClient();
-      const { data, error } = await supabase.rpc("delete_orders_with_related_data", {
+      const { error } = await supabase.rpc("delete_orders_with_related_data", {
         target_order_ids: mutation.deleteIds,
       });
       if (error) throw error;
-      const receipts = orderReceiptCleanupSchema.parse(data);
-      for (const bucket of ["driver-finance-receipts", "driver-fuel-receipts"] as const) {
-        const paths = [...new Set(receipts.filter((receipt) => receipt.bucket === bucket).map((receipt) => receipt.path))];
-        if (!paths.length) continue;
-        const { error: storageError } = await admin.storage.from(bucket).remove(paths);
-        if (storageError) {
-          throw new OrderReceiptCleanupError(
-            `訂単已削除，但关联小票文件清理失败（${bucket}）。請联系管理员检查存储清理。`,
-          );
-        }
-      }
     }
   } else if (mutation.collection === "drivers") {
     if (mutation.upsert.length) {
@@ -1103,6 +1084,21 @@ export async function POST(request: Request) {
       if (!passwordCheck.valid) {
         return jsonResponse({ error: "削除专用密码错误，請检查后重试。" }, { status: 403 });
       }
+      const { data: recoveryReady, error: recoveryError } =
+        await supabase.rpc("business_recovery_ready");
+      if (
+        recoveryError && recoveryError.code === "PGRST202" &&
+        recoveryError.message.includes("business_recovery_ready")
+      ) {
+        return jsonResponse(
+          { error: "数据库尚未应用记录恢复迁移，当前已暂停删除操作；请先核对迁移历史并应用恢复迁移。" },
+          { status: 503 },
+        );
+      }
+      if (recoveryError) throw recoveryError;
+      if (recoveryReady !== true) {
+        return jsonResponse({ error: "数据库记录恢复功能未就绪，当前已暂停删除操作。" }, { status: 503 });
+      }
     }
 
     if (
@@ -1153,9 +1149,6 @@ export async function POST(request: Request) {
         { error: "数据库尚未添加完整的運転士字段，請先执行住所、邮编、在職状态及雇用类别迁移（20261125000000、20261126000000、20261128000000、20261207000000）后再保存。" },
         { status: 503 },
       );
-    }
-    if (error instanceof OrderReceiptCleanupError) {
-      return jsonResponse({ error: error.message }, { status: 500 });
     }
     if (typeof error === "object" && error !== null && "code" in error && error.code === "PT409") {
       return jsonResponse({ error: "訂単已被其他操作更新，当前修改未保存。請保留或复制输入内容，重新载入后核对再操作。" }, { status: 409 });
