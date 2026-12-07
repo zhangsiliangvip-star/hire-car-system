@@ -73,6 +73,16 @@ test("driver and staff receipt links use the shared popup instead of bottom-of-p
     assert.doesNotMatch(source, /receipt && <section|<img[^>]*src=\{receipt\}/);
   }
 });
+test("driver finance offers both supplied guides as safe links that open in a new tab", () => {
+  const source = readFileSync(new URL("../app/driver/finance/finance.tsx", import.meta.url), "utf8");
+  assert.match(source, /href="\/driver\/guides\/advance-expense-guide\.pdf"[\s\S]*?target="_blank" rel="noopener noreferrer">立替申報操作指引（PDF）/);
+  assert.match(source, /href="\/driver\/guides\/fuel-expense-guide\.pdf"[\s\S]*?target="_blank" rel="noopener noreferrer">燃油費申報操作指引（PDF）/);
+  assert.equal(load("lib/driver/test-runtime.ts").isDriverPath("/driver/guides/advance-expense-guide.pdf"), true);
+  for (const file of ["advance-expense-guide.pdf", "fuel-expense-guide.pdf"]) {
+    const pdf = readFileSync(new URL(`../public/driver/guides/${file}`, import.meta.url));
+    assert.equal(pdf.subarray(0, 5).toString(), "%PDF-");
+  }
+});
 function handler({ admin = false, dailyFuel = false, denied = 0, testMode = true, role = "admin",
   result = data, historical = { trips: [] }, error = null } = {}) {
   const calls = [];

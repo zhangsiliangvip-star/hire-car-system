@@ -317,6 +317,15 @@ export default function DriverFinance({ initialDate, initialAssignmentId, initia
     {initialDate && <Link className="driver-link" href={`/driver/history?month=${encodeURIComponent(month)}`}
       onClick={event => { if (busy || !canLeave()) event.preventDefault(); }}>‹ 返回日歴</Link>}
     <h1>财务工資</h1>
+    <section className="driver-card driver-finance-guides" aria-labelledby="driver-finance-guides-title">
+      <h2 id="driver-finance-guides-title">司导操作指引</h2>
+      <div className="driver-finance-guide-links">
+        <a className="driver-link" href="/driver/guides/advance-expense-guide.pdf"
+          target="_blank" rel="noopener noreferrer">立替申報操作指引（PDF）</a>
+        <a className="driver-link" href="/driver/guides/fuel-expense-guide.pdf"
+          target="_blank" rel="noopener noreferrer">燃油費申報操作指引（PDF）</a>
+      </div>
+    </section>
     <div className="driver-tabs" aria-label="财务界面">
       <button type="button" aria-pressed={view === "claims"} onClick={() => { setView("claims"); setReceipt(""); }}>立替申報</button>
       <button type="button" aria-pressed={view === "wages"} onClick={() => { setView("wages"); setReceipt(""); }}>月工資</button>
