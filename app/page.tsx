@@ -125,6 +125,27 @@ const DATA_SYNC_INTERVAL_MS = 10_000;
 const TOKYO_REGION_ID = "60000000-0000-4000-8000-000000000001";
 const LOGIN_ACCOUNT_POSITIONS = ["役员", "操作", "会计"] as const;
 
+function getInitialActiveRegionId(profile: AccountProfile, regions: Region[]) {
+  if (profile.role !== "admin") return profile.regionId;
+  return regions.find((region) => region.id === profile.regionId)?.id
+    ?? regions.find((region) => region.id === TOKYO_REGION_ID)?.id
+    ?? regions[0]?.id
+    ?? "";
+}
+
+function getCalendarDateInMonth(date: Date, year: number, month: number) {
+  const targetMonth = new Date(year, month, 1);
+  return new Date(
+    targetMonth.getFullYear(),
+    targetMonth.getMonth(),
+    Math.min(date.getDate(), new Date(targetMonth.getFullYear(), targetMonth.getMonth() + 1, 0).getDate()),
+  );
+}
+
+function getMobileCalendarFirstMonth(date: Date) {
+  return new Date(date.getFullYear(), date.getMonth() - 2, 1);
+}
+
 const fuelTypes = ["レギュラー", "ディーゼル"];
 
 function SidebarIcon({ name }: { name: string }) {
@@ -1057,21 +1078,6 @@ export default function Home() {
   }, []);
   const [calendarCenterDate, setCalendarCenterDate] = useState(() => getCenteredTodayDate());
   const calendarCenterDateRef = useRef(calendarCenterDate);
-  const navigateCalendarCenterDate = useCallback(
-    (nextDate: Date | ((currentDate: Date) => Date)) => {
-      const currentDate = calendarCenterDateRef.current;
-      const requestedDate = typeof nextDate === "function" ? nextDate(currentDate) : nextDate;
-      const resolvedDate = new Date(
-        requestedDate.getFullYear(),
-        requestedDate.getMonth(),
-        requestedDate.getDate(),
-      );
-      if (resolvedDate.getTime() === currentDate.getTime()) return;
-      calendarCenterDateRef.current = resolvedDate;
-      setCalendarCenterDate(resolvedDate);
-    },
-    [],
-  );
   const [yearPickerStart, setYearPickerStart] = useState<number | null>(null);
   const calendarScrollRef = useRef<HTMLDivElement>(null);
   const [isMobileCalendar, setIsMobileCalendar] = useState(false);
@@ -1100,6 +1106,40 @@ export default function Home() {
   });
   const calendarAnchorRef = useRef<{ date: string; left: number } | null>(null);
   const calendarCenteredRef = useRef(false);
+  const navigateCalendarCenterDate = useCallback(
+    (nextDate: Date | ((currentDate: Date) => Date)) => {
+      const currentDate = calendarCenterDateRef.current;
+      const requestedDate = typeof nextDate === "function" ? nextDate(currentDate) : nextDate;
+      const resolvedDate = new Date(
+        requestedDate.getFullYear(),
+        requestedDate.getMonth(),
+        requestedDate.getDate(),
+      );
+      if (resolvedDate.getTime() !== currentDate.getTime()) {
+        calendarCenterDateRef.current = resolvedDate;
+        setCalendarCenterDate(resolvedDate);
+      } else if (!isMobileCalendar) {
+        return;
+      }
+
+      if (isMobileCalendar) {
+        const dateKey = toDateKey(resolvedDate);
+        const firstMonth = getMobileCalendarFirstMonth(resolvedDate);
+        calendarQueryDateRef.current = dateKey;
+        calendarTodayRequestedRef.current = true;
+        calendarAnchorRef.current = null;
+        setCalendarQueryDate(dateKey);
+        setMobileCalendarFirstMonth((current) =>
+          current.getFullYear() === firstMonth.getFullYear() &&
+          current.getMonth() === firstMonth.getMonth()
+            ? current
+            : firstMonth,
+        );
+        setCalendarTodayRequest((request) => request + 1);
+      }
+    },
+    [isMobileCalendar],
+  );
   const updateMobileCalendarVisibleRange = useCallback(
     (scroller = calendarScrollRef.current) => {
       if (!isMobileCalendar || !scroller) return;
@@ -1767,11 +1807,7 @@ export default function Home() {
         replaceCompanyRecords(dashboard.companies);
         setCurrentProfile(dashboard.profile);
         setRegions(dashboard.regions);
-        setActiveRegionId(
-          dashboard.profile.role === "admin"
-            ? dashboard.regions.find((region) => region.id === TOKYO_REGION_ID)?.id ?? dashboard.regions[0]?.id ?? ""
-            : dashboard.profile.regionId,
-        );
+        setActiveRegionId(getInitialActiveRegionId(dashboard.profile, dashboard.regions));
         setIsDataReady(true);
 
         if (dashboard.profile.role === "admin") {
@@ -7267,7 +7303,8 @@ export default function Home() {
         <div className="calendar-date-controls flex flex-wrap items-center justify-center gap-2 rounded-2xl border border-slate-200 bg-slate-50 px-2 py-0.5 shadow-sm">
           <button
             type="button"
-            onClick={() => navigateCalendarCenterDate((date) => new Date(date.getFullYear(), date.getMonth() - 1, date.getDate()))}
+            onClick={() => navigateCalendarCenterDate((date) =>
+              getCalendarDateInMonth(date, date.getFullYear(), date.getMonth() - 1))}
             className="rounded-full border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-600 transition hover:bg-slate-100"
             aria-label="上一月"
           >
@@ -7335,12 +7372,7 @@ export default function Home() {
                           autoFocus={selected}
                           onClick={() => {
                             navigateCalendarCenterDate(
-                              (date) =>
-                                new Date(
-                                  year,
-                                  date.getMonth(),
-                                  Math.min(date.getDate(), new Date(year, date.getMonth() + 1, 0).getDate()),
-                                ),
+                              (date) => getCalendarDateInMonth(date, year, date.getMonth()),
                             );
                             setYearPickerStart(null);
                           }}
@@ -7362,12 +7394,7 @@ export default function Home() {
               onChange={(event) => {
                 const nextMonth = Number(event.target.value);
                 navigateCalendarCenterDate(
-                  (date) =>
-                    new Date(
-                      date.getFullYear(),
-                      nextMonth,
-                      Math.min(date.getDate(), new Date(date.getFullYear(), nextMonth + 1, 0).getDate()),
-                    ),
+                  (date) => getCalendarDateInMonth(date, date.getFullYear(), nextMonth),
                 );
               }}
               className="rounded-full border border-slate-200 bg-white px-1.5 py-1 text-xs outline-none"
@@ -7390,12 +7417,7 @@ export default function Home() {
                   aria-pressed={selected}
                   onClick={() =>
                     navigateCalendarCenterDate(
-                      (date) =>
-                        new Date(
-                          date.getFullYear(),
-                          index,
-                          Math.min(date.getDate(), new Date(date.getFullYear(), index + 1, 0).getDate()),
-                        ),
+                      (date) => getCalendarDateInMonth(date, date.getFullYear(), index),
                     )
                   }
                   className={`min-w-0 flex-1 rounded-full border py-1 text-center text-xs font-semibold transition-colors ${selected ? "border-blue-600 bg-blue-600 text-white" : "border-slate-200 bg-white text-slate-600 hover:bg-slate-100"}`}
@@ -7408,7 +7430,8 @@ export default function Home() {
 
           <button
             type="button"
-            onClick={() => navigateCalendarCenterDate((date) => new Date(date.getFullYear(), date.getMonth() + 1, date.getDate()))}
+            onClick={() => navigateCalendarCenterDate((date) =>
+              getCalendarDateInMonth(date, date.getFullYear(), date.getMonth() + 1))}
             className="rounded-full border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-600 transition hover:bg-slate-100"
             aria-label="下一月"
           >
