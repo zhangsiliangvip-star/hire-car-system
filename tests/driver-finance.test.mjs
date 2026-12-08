@@ -321,6 +321,13 @@ function useEligibleFuel(h) {
   h.states[2].fuelClaims = h.states[2].fuelClaims.map(claim => ({ ...claim, date: "2026-12-01" }));
 }
 
+test("no-order tab identifies its intended region without disabling the feature", () => {
+  const h = renderFinance();
+  assert.match(h.html, /无订单立替<br\/><small>（北海道用）<\/small>/);
+  assert.equal(h.buttons.find(button => button["aria-pressed"] === false &&
+    Array.isArray(button.children) && button.children[0] === "无订单立替").disabled, false);
+});
+
 test("fuel entry starts with service dates on 2026-12-01", () => {
   const h = renderFinance({ today: "2026-12-27" });
   h.states[1] = "2026-11-30";
