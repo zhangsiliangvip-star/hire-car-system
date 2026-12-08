@@ -10,8 +10,8 @@ const expectedColumns = {
   accounts: 8,
   "order-finance": 7,
   "driver-finance": 10,
-  "vehicle-summary": 8,
-  "vehicle-finance": 8,
+  "vehicle-summary": 9,
+  "vehicle-finance": 9,
   balance: 8,
   "balance-items": 4,
   reservations: 7,
@@ -19,6 +19,7 @@ const expectedColumns = {
   vehicles: 10,
   sources: 5,
   companies: 10,
+  "no-order-advance-wages": 5,
 };
 
 test("management and reservation views allocate every column explicitly without changing table data", () => {

@@ -8,6 +8,7 @@ type VehicleFinanceRow = {
   vehicleNumber: string;
   requestAmount: number;
   driverAdvances: number;
+  noOrderAdvances?: number;
   companyExpenses: number;
   driverWages: number;
   profit: number;
@@ -38,8 +39,8 @@ function escapeHtml(value: string) {
 export function buildVehicleFinancePrintHtml(data: VehicleFinancePrintData) {
   const number = (value: number) => value.toLocaleString("ja-JP", { maximumFractionDigits: 2 });
   const yen = (value: number) => `¥${number(value)}`;
-  const sum = (key: "requestAmount" | "driverAdvances" | "companyExpenses" | "driverWages" | "profit") =>
-    data.rows.reduce((total, row) => total + row[key], 0);
+  const sum = (key: "requestAmount" | "driverAdvances" | "noOrderAdvances" | "companyExpenses" | "driverWages" | "profit") =>
+    data.rows.reduce((total, row) => total + (key === "noOrderAdvances" ? row.noOrderAdvances ?? 0 : row[key]), 0);
   const cell = (value: number) => `<td class="number">${number(value)}</td>`;
   const amount = (value: string, label: string, limit = 99_999_999_999_999) => {
     const parsed = Number(value);
@@ -113,13 +114,14 @@ export function buildVehicleFinancePrintHtml(data: VehicleFinancePrintData) {
   <div class="summary"><div>請求金額合计<strong>${yen(sum("requestAmount"))}</strong></div>
   <div>訂単利润総和<strong>${yen(sum("profit"))}</strong></div>${netSummary}</div>
   <h2>每日运営明細</h2>
-  <table><colgroup><col style="width:11%"><col style="width:18%"><col style="width:10%"><col style="width:9%">
-  <col style="width:11%"><col style="width:10%"><col style="width:10%"><col style="width:10%"><col style="width:11%"></colgroup>
-  <thead><tr><th>服务日期</th><th>訂単名称</th><th>車両番号</th><th>運転士</th><th>請求金額</th><th>運転士立替</th><th>会社支出</th><th>運転士工資</th><th>訂単利润</th></tr></thead>
+  <table><colgroup><col style="width:10%"><col style="width:16%"><col style="width:9%"><col style="width:8%">
+  <col style="width:10%"><col style="width:9%"><col style="width:10%"><col style="width:9%"><col style="width:9%"><col style="width:10%"></colgroup>
+  <thead><tr><th>服务日期</th><th>訂単名称／费用</th><th>車両番号</th><th>運転士</th><th>請求金額</th><th>運転士立替</th><th>无订单立替</th><th>会社支出</th><th>運転士工資</th><th>利润</th></tr></thead>
   <tbody>${data.rows.map((row) => `<tr><td>${escapeHtml(row.serviceDate)}</td><td>${escapeHtml(row.customer)}</td>
   <td>${escapeHtml(row.vehicleNumber)}</td><td>${escapeHtml(row.driver)}</td>${cell(row.requestAmount)}${cell(row.driverAdvances)}
+  ${cell(row.noOrderAdvances ?? 0)}
   ${cell(row.companyExpenses)}${cell(row.driverWages)}${cell(row.profit)}</tr>`).join("")}</tbody>
-  <tfoot><tr><td colspan="4">合计</td>${cell(sum("requestAmount"))}${cell(sum("driverAdvances"))}${cell(sum("companyExpenses"))}${cell(sum("driverWages"))}${cell(sum("profit"))}</tr></tfoot></table>
+  <tfoot><tr><td colspan="4">合计</td>${cell(sum("requestAmount"))}${cell(sum("driverAdvances"))}${cell(sum("noOrderAdvances"))}${cell(sum("companyExpenses"))}${cell(sum("driverWages"))}${cell(sum("profit"))}</tr></tfoot></table>
   ${monthlyHtml}
   <p class="notes">${data.monthly
     ? "运営明細采用已保存的日财务記録；月度費用和里程采用当前页面填写内容，导出不会自動保存。扣除費用后利润＝訂単利润総和－月度費用；每公里利润＝扣除費用后利润÷走行公里数。"
@@ -164,14 +166,14 @@ export function buildVehicleSummaryPrintHtml(data: VehicleSummaryPrintData) {
   <h1>全車両月度统计表</h1><div class="meta"><span>服务月份：${escapeHtml(data.month)}</span>
   <span>分区：${escapeHtml(data.region)}</span><span>車両数：${data.rows.length}</span><span>单位：JPY</span></div>
   <div class="summary">利润汇総（已扣固定費用与备品）：<strong>¥${number(totals.profit)}</strong></div>
-  <table><colgroup><col style="width:10%"><col style="width:18%"><col style="width:12%">
-  <col style="width:11%"><col style="width:12%"><col style="width:11%"><col style="width:13%"><col style="width:13%"></colgroup>
-  <thead><tr><th>服务月份</th><th>車両番号</th><th>請求総金額</th><th>運転士立替</th><th>会社支付</th><th>運転士工資</th><th>固定費用与备品</th><th>訂単利润<br>（扣費后）</th></tr></thead>
+  <table><colgroup><col style="width:9%"><col style="width:16%"><col style="width:11%">
+  <col style="width:10%"><col style="width:11%"><col style="width:10%"><col style="width:10%"><col style="width:11%"><col style="width:12%"></colgroup>
+  <thead><tr><th>服务月份</th><th>車両番号</th><th>請求総金額</th><th>運転士立替</th><th>无订单立替</th><th>会社支付</th><th>運転士工資</th><th>固定費用与备品</th><th>利润（扣費后）</th></tr></thead>
   <tbody>${data.rows.map((row) => `<tr><td>${escapeHtml(row.month)}</td><td>${escapeHtml(row.vehicleNumber)}
   <small>${escapeHtml(data.regionNames[row.regionId || ""] || "未知地域")}</small></td>
-  ${cell(row.requestAmount)}${cell(row.driverAdvances)}${cell(row.companyExpenses)}${cell(row.driverWages)}${cell(row.fixedExpenses)}${cell(row.profit)}</tr>`).join("")}</tbody>
-  <tfoot><tr><td colspan="2">合计／利润汇総</td>${cell(totals.requestAmount)}${cell(totals.driverAdvances)}${cell(totals.companyExpenses)}${cell(totals.driverWages)}${cell(totals.fixedExpenses)}${cell(totals.profit)}</tr></tfoot></table>
-  <p class="notes">訂単利润＝請求総金額－運転士立替－会社支付－運転士工資－固定費用与备品。<br>
+  ${cell(row.requestAmount)}${cell(row.driverAdvances)}${cell(row.noOrderAdvances)}${cell(row.companyExpenses)}${cell(row.driverWages)}${cell(row.fixedExpenses)}${cell(row.profit)}</tr>`).join("")}</tbody>
+  <tfoot><tr><td colspan="2">合计／利润汇総</td>${cell(totals.requestAmount)}${cell(totals.driverAdvances)}${cell(totals.noOrderAdvances)}${cell(totals.companyExpenses)}${cell(totals.driverWages)}${cell(totals.fixedExpenses)}${cell(totals.profit)}</tr></tfoot></table>
+  <p class="notes">利润＝請求総金額－運転士立替－无订单立替－会社支付－運転士工資－固定費用与备品。<br>
   月度費用优先采用所选月份已保存的記録；未登记時仅采用車両資料的默认停車场費及保险費。无运営記録車両仍列示固定成本；未匹配到車両資料的歴史記録单独标注，固定成本未知，暂记0。<br>
   本表包含外注車両，番号旁标注“外注”；未登记番号時明确提示。按車両及分区归集，未保存的单車費用编辑不计入。内部财务資料，請妥善保管。</p>
   </article></div></body></html>`;

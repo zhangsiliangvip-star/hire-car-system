@@ -189,6 +189,33 @@ export type Database = {
       staff_submit_driver_monthly_shift_v2: { Args: { target_driver: string; target_month: string; expected_version: number; target_request: string; rest_dates: string[]; attendance_dates: string[]; note: string }; Returns: Json };
       driver_finance_data: { Args: { target_month: string }; Returns: Json };
       driver_finance_data_v2: { Args: { target_month: string }; Returns: Json };
+      driver_no_order_advance_data: { Args: { target_month: string }; Returns: Json };
+      submit_driver_no_order_advance: {
+        Args: {
+          target_claim: string; target_date: string; target_vehicle: string;
+          expected_version: number; target_request: string; target_items: Json;
+        };
+        Returns: Json;
+      };
+      admin_driver_no_order_advances: {
+        Args: {
+          target_month: string; target_region?: string | null; target_date?: string | null;
+          target_driver?: string | null; target_vehicle?: string | null; target_status?: string | null;
+        };
+        Returns: Json;
+      };
+      staff_no_order_advance_summary: {
+        Args: { target_month: string; target_region?: string | null };
+        Returns: Json;
+      };
+      review_driver_no_order_advance: {
+        Args: { target_claim: string; expected_version: number; decision: string; note: string };
+        Returns: Json;
+      };
+      cancel_driver_no_order_advance: {
+        Args: { target_claim: string; expected_version: number; note: string };
+        Returns: Json;
+      };
       ensure_driver_historical_finance_links: { Args: { target_month: string }; Returns: undefined };
       driver_historical_finance_data: { Args: { target_month: string }; Returns: Json };
       driver_historical_finance_data_v2: { Args: { target_month: string }; Returns: Json };
