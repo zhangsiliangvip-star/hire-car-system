@@ -10,6 +10,7 @@ import { getJapanDate, splitVehicleOwner } from "@/lib/vehicle-compliance";
 type Props = {
   month: string; onMonthChange: (month: string) => void; regionId: string | null;
   rows: DriverPaymentRow[]; manualItems: DriverWageItem[]; drivers: Driver[]; companies: Company[];
+  dataLoading: boolean; dataError: string;
   canEdit: boolean; pendingSave: boolean;
   onSaveItem: (item: Omit<DriverWageItem, "id"> & { id?: string }) => Promise<boolean>;
   onDeleteItem: (item: DriverWageItem) => void;
@@ -17,7 +18,7 @@ type Props = {
 const yen = (value: number) => `¥${value.toLocaleString("ja-JP")}`;
 
 export function DriverPayments({ month, onMonthChange, regionId, rows, manualItems, drivers, companies,
-  canEdit, pendingSave, onSaveItem, onDeleteItem }: Props) {
+  dataLoading, dataError, canEdit, pendingSave, onSaveItem, onDeleteItem }: Props) {
   const [company, setCompany] = useState("");
   const [driver, setDriver] = useState("");
   const [issuedDate, setIssuedDate] = useState(getJapanDate);
@@ -108,6 +109,7 @@ export function DriverPayments({ month, onMonthChange, regionId, rows, manualIte
   async function download(targets: DriverPaymentSummary[], batch: boolean) {
     if (lock.current) return;
     setError(""); setNotice("");
+    if (dataLoading || dataError) { setError(dataError || "正在读取已审核的无订单立替，请稍后再生成請求書。"); return; }
     if (!regionId) { setError("請先选择一个具体地域后下载。"); return; }
     if (pendingSave || summaryError) { setError(summaryError || "数据仍在保存或保存失败，請确认保存成功后再下载。"); return; }
     if (!/^\d{4}-\d{2}-\d{2}$/.test(issuedDate)) { setError("請填写有效的発行日。"); return; }
@@ -134,10 +136,12 @@ export function DriverPayments({ month, onMonthChange, regionId, rows, manualIte
       <div className="flex flex-wrap gap-2">
         <button type="button" disabled={busy || !canEdit} onClick={() => openEditor()}
           className="rounded border border-blue-200 bg-white px-3 py-2 text-sm text-blue-700 disabled:opacity-50">＋ 手動项目</button>
-        <button type="button" disabled={busy || pendingSave || Boolean(summaryError)} onClick={() => void download(visible, true)}
+        <button type="button" disabled={busy || pendingSave || Boolean(summaryError) || dataLoading || Boolean(dataError)} onClick={() => void download(visible, true)}
           className="table-action-button table-action-button--export disabled:opacity-50">
           {busy ? `处理中… ${progress}` : "批量下载請求書（选择文件夹）"}</button>
       </div>
+      {dataLoading && <p role="status" className="mb-3 text-sm text-amber-800">正在读取已审核的无订单立替，暂不能生成請求書。</p>}
+      {dataError && <p role="alert" className="mb-3 text-sm text-red-600">无订单立替统计读取失败：{dataError} 請刷新后核对，暂不能生成請求書。</p>}
     </div>
     <div className="mb-4 flex flex-wrap gap-3 rounded-xl border bg-white p-3 text-sm">
       <label>年份<select aria-label="支払年份" value={month.slice(0, 4)} disabled={busy || Boolean(editing)}
@@ -224,9 +228,9 @@ export function DriverPayments({ month, onMonthChange, regionId, rows, manualIte
           <td className="px-3 py-3"><div className="flex flex-wrap justify-center gap-2">
             <button type="button" disabled={busy} onClick={() => setWageDetailKey(item.key)}
               className="table-action-button table-action-button--edit">給料明細</button>
-            <button type="button" disabled={busy} onClick={() => setPreview(item)}
+            <button type="button" disabled={busy || dataLoading || Boolean(dataError)} onClick={() => setPreview(item)}
               className="table-action-button table-action-button--export">预览</button>
-            <button type="button" disabled={busy || pendingSave} onClick={() => void download([item], false)}
+            <button type="button" disabled={busy || pendingSave || dataLoading || Boolean(dataError)} onClick={() => void download([item], false)}
               className="table-action-button table-action-button--export">PDF</button>
           </div></td>
         </tr>) : <tr><td colSpan={9} className="p-8 text-slate-500">{summaryError ? "无法汇总，請核对数据后重试。" : "本月暂无支付记录，可选择付款会社和運転士添加手動项目。"}</td></tr>}</tbody>

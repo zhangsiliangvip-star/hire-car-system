@@ -87,6 +87,11 @@ import {
 import { LastOperation } from "@/components/last-operation";
 import { AuditHistory } from "@/components/audit-history";
 import { AdvanceReviewHistory } from "@/components/advance-review-history";
+import { NoOrderAdvanceAdmin } from "@/components/no-order-advance-admin";
+import {
+  noOrderAdvanceSummaryRowSchema,
+  type NoOrderAdvanceSummaryRow,
+} from "@/lib/driver/no-order-advances";
 import { DEFAULT_VEHICLE_NAME_OPTIONS as vehicleNameOptions, MANUAL_VEHICLE_NAME, VehicleNameSelect } from "@/components/vehicle-name-select";
 import { OrderVehiclePlateSelect } from "@/components/order-vehicle-plate-select";
 import { FinanceDriverSelect } from "@/components/finance-driver-select";
@@ -1246,6 +1251,9 @@ export default function Home() {
   const [currentProfile, setCurrentProfile] = useState<AccountProfile | null>(null);
   const [regions, setRegions] = useState<Region[]>([]);
   const [activeRegionId, setActiveRegionId] = useState("");
+  const [noOrderAdvanceSummary, setNoOrderAdvanceSummary] = useState<NoOrderAdvanceSummaryRow[]>([]);
+  const [noOrderAdvanceSummaryError, setNoOrderAdvanceSummaryError] = useState("");
+  const [noOrderAdvanceSummaryLoading, setNoOrderAdvanceSummaryLoading] = useState(false);
   const getRegionForNewRecords = useCallback(
     () => activeRegionId && activeRegionId !== ALL_REGIONS_ID ? activeRegionId : null,
     [activeRegionId],
@@ -1643,6 +1651,39 @@ export default function Home() {
     return () => document.removeEventListener("pointerdown", closePickerOnOutsidePointerDown);
   }, [showReservationFinanceColumnPicker]);
   const [financeMonth, setFinanceMonth] = useState(getCurrentMonthKey);
+  useEffect(() => {
+    const controller = new AbortController();
+    if (!currentProfile || !activeRegionId) return () => controller.abort();
+    const params = new URLSearchParams({ month: financeMonth });
+    if (activeRegionId !== ALL_REGIONS_ID) params.set("region", activeRegionId);
+    async function loadNoOrderAdvanceSummary() {
+      setNoOrderAdvanceSummaryLoading(true);
+      try {
+        const response = await fetch(`/api/no-order-advance-summary?${params}`, {
+          cache: "no-store",
+          signal: controller.signal,
+        });
+        const result: unknown = await response.json();
+        if (controller.signal.aborted) return;
+        if (!response.ok) {
+          const message = result && typeof result === "object" && "error" in result &&
+            typeof result.error === "string" ? result.error : "无订单立替统计读取失败。";
+          throw new Error(message);
+        }
+        setNoOrderAdvanceSummary(noOrderAdvanceSummaryRowSchema.array().parse(result));
+        setNoOrderAdvanceSummaryError("");
+      } catch (cause) {
+        if (controller.signal.aborted) return;
+        console.error("No-order advance summary load failed.", cause);
+        setNoOrderAdvanceSummary([]);
+        setNoOrderAdvanceSummaryError(cause instanceof Error ? cause.message : "无订单立替统计读取失败。");
+      } finally {
+        if (!controller.signal.aborted) setNoOrderAdvanceSummaryLoading(false);
+      }
+    }
+    void loadNoOrderAdvanceSummary();
+    return () => controller.abort();
+  }, [currentProfile, activeRegionId, financeMonth, activeView]);
   const [balanceMonth, setBalanceMonth] = useState(getCurrentMonthKey);
   const [balanceCompanyFilter, setBalanceCompanyFilter] = useState("");
   const [financeSourceFilter, setFinanceSourceFilter] = useState("");
@@ -2509,7 +2550,45 @@ export default function Home() {
         `${second.serviceDate} ${second.time}`,
       ),
     );
-  const companyDriverFinanceDetails = buildCompanyDriverFinanceDetails(monthlyFinanceOrders);
+  const noOrderDriverFinanceDetails = noOrderAdvanceSummary
+    .filter((row) => row.serviceDate.startsWith(`${financeMonth}-`))
+    .map((row) => ({
+      id: `no-order-${row.id}`,
+      orderId: `no-order-${row.claimId}`,
+      regionId: row.regionId,
+      company: row.companyName,
+      regionName: regionNameById.get(row.regionId) || "未知地域",
+      serviceDate: row.serviceDate,
+      isRedDay: isDriverFinanceRedDay(row.serviceDate),
+      customer: `无订单立替：${row.detail}`,
+      vehicleNumber: row.vehiclePlate,
+      isOutsourcedVehicle: false,
+      time: "00:00",
+      driver: row.driverName,
+      requestAmount: 0,
+      driverAdvances: row.amount,
+      companyExpenses: 0,
+      driverWages: 0,
+      profit: -row.amount,
+      overtimeHours: 0,
+      overtimeFee: 0,
+      percentageWage: 0,
+      fixedWage: 0,
+      bonusWage: 0,
+      accountingAssignee: "无订单",
+      totalWage: 0,
+    }));
+  const companyDriverFinanceDetails = [
+    ...buildCompanyDriverFinanceDetails(monthlyFinanceOrders),
+    ...noOrderDriverFinanceDetails.filter((row) =>
+      driverFinanceCompanyFilter === "" ||
+      (driverFinanceCompanyFilter === "__unassigned_company__"
+        ? !row.company : row.company === driverFinanceCompanyFilter)),
+  ];
+  const allDriverPaymentDetails = [
+    ...buildCompanyDriverFinanceDetails(monthlyFinanceOrders, ""),
+    ...noOrderDriverFinanceDetails,
+  ];
   const driverFinanceGroupOrders = groupOrdersByImportBatch(orders).filter((batch) => {
     const startDate = batch.reduce(
       (earliest, order) => order.date < earliest ? order.date : earliest,
@@ -2550,6 +2629,13 @@ export default function Home() {
     .filter((group) => group.drivers.length > 0);
   const filteredDriverFinanceDetails = companyDriverFinanceDetails.filter(
     (row) => !selectedDriverFinanceDriver || row.driver === selectedDriverFinanceDriver,
+  );
+  const filteredNoOrderAdvanceRows = noOrderAdvanceSummary.filter((row) =>
+    row.serviceDate.startsWith(`${financeMonth}-`) &&
+    (driverFinanceCompanyFilter === "" ||
+      (driverFinanceCompanyFilter === "__unassigned_company__"
+        ? !row.companyName : row.companyName === driverFinanceCompanyFilter)) &&
+    (!selectedDriverFinanceDriver || row.driverName === selectedDriverFinanceDriver),
   );
   const selectedDriverWageItems = monthDriverWageItems.filter(
     (item) => item.driver === selectedDriverFinanceDriver,
@@ -2673,6 +2759,10 @@ export default function Home() {
   }
   async function exportDriverWageExcel() {
     if (driverWageExcelDownloadingRef.current) return;
+    if (noOrderAdvanceSummaryLoading || noOrderAdvanceSummaryError) {
+      alert(noOrderAdvanceSummaryError || "正在读取已审核的无订单立替，请稍后导出。");
+      return;
+    }
     if (activeRegionId === ALL_REGIONS_ID || !selectedDriverFinanceDriver) {
       alert("請先選択一个分区和一位運転士，再导出月度工資表。");
       return;
@@ -2700,6 +2790,10 @@ export default function Home() {
   }
   async function exportAllDriverWages() {
     if (driverWageBatchDownloadingRef.current) return;
+    if (noOrderAdvanceSummaryLoading || noOrderAdvanceSummaryError) {
+      alert(noOrderAdvanceSummaryError || "正在读取已审核的无订单立替，请稍后导出。");
+      return;
+    }
     if (activeRegionId === ALL_REGIONS_ID) {
       alert("請先選択一个分区，再批量下载工资单。");
       return;
@@ -2731,6 +2825,10 @@ export default function Home() {
   }
   async function exportCompanyWages() {
     if (companyWageExcelDownloadingRef.current) return;
+    if (noOrderAdvanceSummaryLoading || noOrderAdvanceSummaryError) {
+      alert(noOrderAdvanceSummaryError || "正在读取已审核的无订单立替，请稍后导出。");
+      return;
+    }
     if (companyDriverFinanceDetails.length === 0 && monthDriverWageItems.length === 0) {
       alert("所选月份及所属会社暂无運転士工資記録。");
       return;
@@ -2757,7 +2855,7 @@ export default function Home() {
       setCompanyWageExcelDownloading(false);
     }
   }
-  const filteredVehicleFinanceDetails = monthlyFinanceOrders
+  const orderVehicleFinanceDetails = monthlyFinanceOrders
     .flatMap((order) =>
       Object.entries(order.financeByDate || {})
         .map(([serviceDate, finance]) => {
@@ -2781,6 +2879,7 @@ export default function Home() {
             vehicleNumber: dayOrder.vehiclePlate || "-",
             time: order.time,
             ...totals,
+            noOrderAdvances: 0,
           };
         }),
     )
@@ -2789,7 +2888,38 @@ export default function Home() {
         `${second.serviceDate} ${second.time}`,
       ),
     );
+  const noOrderVehicleFinanceDetails = noOrderAdvanceSummary
+    .filter((row) => row.serviceDate.startsWith(`${financeMonth}-`) &&
+      (vehicleFinanceVehicleFilter === "" || row.vehicleId === vehicleFinanceVehicleFilter))
+    .map((row) => ({
+      id: `no-order-${row.id}`,
+      serviceDate: row.serviceDate,
+      customer: `无订单立替：${row.detail}`,
+      driver: row.driverName,
+      vehicleName: row.vehicleName,
+      vehicleId: row.vehicleId,
+      regionId: row.regionId,
+      vehicleNumber: row.vehiclePlate,
+      time: "00:00",
+      requestAmount: 0,
+      driverAdvances: 0,
+      noOrderAdvances: row.amount,
+      companyExpenses: 0,
+      driverWages: 0,
+      profit: -row.amount,
+    }));
+  const filteredVehicleFinanceDetails = [
+    ...orderVehicleFinanceDetails,
+    ...noOrderVehicleFinanceDetails,
+  ].sort((first, second) =>
+    `${first.serviceDate} ${first.time}`.localeCompare(`${second.serviceDate} ${second.time}`));
   const vehicleSummaryResult: { rows: VehicleMonthlySummary[]; error: string } = (() => {
+    if (noOrderAdvanceSummaryLoading) {
+      return { rows: [], error: "正在读取已审核的无订单立替，暂不能完成车辆统计。" };
+    }
+    if (noOrderAdvanceSummaryError) {
+      return { rows: [], error: noOrderAdvanceSummaryError };
+    }
     if (vehicleFinanceVehicleFilter) return { rows: [], error: "" };
     try {
       return {
@@ -2996,6 +3126,10 @@ export default function Home() {
     setVehicleMonthlyFinanceError("");
   }
   async function exportVehicleFinance() {
+    if (noOrderAdvanceSummaryLoading || noOrderAdvanceSummaryError) {
+      alert(noOrderAdvanceSummaryError || "正在读取已审核的无订单立替，请稍后导出。");
+      return;
+    }
     if (!vehicleFinanceVehicleFilter) {
       if (vehicleSummaryResult.error) {
         alert(vehicleSummaryResult.error);
@@ -5680,6 +5814,9 @@ export default function Home() {
                   ...(currentProfile.role === "admin"
                     ? [{ id: "advanceReview" as const, label: "立替审核", icon: "audit" }]
                     : []),
+                  ...(currentProfile.role === "admin"
+                    ? [{ id: "noOrderAdvances" as const, label: "无订单立替", icon: "audit" }]
+                    : []),
                   { id: "driverFinance", label: "給料統計", icon: "salary" },
                   { id: "driverPayments", label: "支払管理", icon: "finance" },
                   ...(canViewVehicleAndBalanceReports
@@ -6213,7 +6350,12 @@ export default function Home() {
                 <>
                 <button
                   type="button"
+                  disabled={noOrderAdvanceSummaryLoading || Boolean(noOrderAdvanceSummaryError)}
                   onClick={async () => {
+                    if (noOrderAdvanceSummaryLoading || noOrderAdvanceSummaryError) {
+                      alert(noOrderAdvanceSummaryError || "正在读取已审核的无订单立替，请稍后导出。");
+                      return;
+                    }
                     if (activeRegionId === ALL_REGIONS_ID || !selectedDriverFinanceDriver) {
                       alert("請先選択一个分区和一位運転士，再导出月度工資表。");
                       return;
@@ -6242,14 +6384,14 @@ export default function Home() {
                   导出工資表（PDF）
                 </button>
                 <button type="button" onClick={exportDriverWageExcel}
-                  disabled={driverWageExcelDownloading}
+                  disabled={driverWageExcelDownloading || noOrderAdvanceSummaryLoading || Boolean(noOrderAdvanceSummaryError)}
                   className="table-action-button table-action-button--excel disabled:opacity-50">
                   {driverWageExcelDownloading ? "Excel导出中…" : "导出工資表（Excel）"}
                 </button>
                 <button
                   type="button"
                   onClick={exportCompanyWages}
-                  disabled={companyWageExcelDownloading}
+                  disabled={companyWageExcelDownloading || noOrderAdvanceSummaryLoading || Boolean(noOrderAdvanceSummaryError)}
                   className="table-action-button table-action-button--excel disabled:opacity-50"
                 >
                   {companyWageExcelDownloading ? "Excel导出中…" : "会社全员工資総表（Excel）"}
@@ -6257,7 +6399,7 @@ export default function Home() {
                 <button
                   type="button"
                   onClick={exportAllDriverWages}
-                  disabled={driverWageBatchDownloading}
+                  disabled={driverWageBatchDownloading || noOrderAdvanceSummaryLoading || Boolean(noOrderAdvanceSummaryError)}
                   className="table-action-button table-action-button--export"
                 >
                   {driverWageBatchDownloading ? "工资单下载中…" : "批量下载全月工资单（PDF）"}
@@ -6297,6 +6439,12 @@ export default function Home() {
                 </>
               }
             >
+              {noOrderAdvanceSummaryLoading && <p role="status" className="mb-3 rounded border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
+                正在读取已审核的无订单立替，暂不能完成给料统计。
+              </p>}
+              {noOrderAdvanceSummaryError && <p role="alert" className="mb-3 rounded border border-red-200 bg-red-50 p-3 text-sm text-red-700">
+                无订单立替统计读取失败：{noOrderAdvanceSummaryError} 請刷新后核对。
+              </p>}
               <div className="mb-2 flex flex-wrap justify-end gap-2">
                 <div className="rounded border px-4 py-2 text-right">
                   <span className="mr-3 text-sm font-semibold">立替</span>
@@ -6343,13 +6491,13 @@ export default function Home() {
                     </tr>
                   </thead>
                   <tbody>
-                    {visibleDriverFinanceGroups.length === 0 ? (
+                    {visibleDriverFinanceGroups.length === 0 && filteredNoOrderAdvanceRows.length === 0 ? (
                       <tr>
                         <td colSpan={10} className="px-4 py-8 text-center text-gray-500">
                           暂无運転士工資記録
                         </td>
                       </tr>
-                    ) : (
+                    ) : visibleDriverFinanceGroups.length ? (
                       visibleDriverFinanceGroups.map((group) => {
                         return group.drivers.map((driverGroup) => (
                           <tr key={`${group.key}-${driverGroup.driver}`} className="border-t bg-blue-50 font-semibold">
@@ -6378,10 +6526,31 @@ export default function Home() {
                           </tr>
                         ));
                       })
-                    )}
+                    ) : <tr><td colSpan={10} className="px-4 py-8 text-center text-gray-500">
+                      订单给料为空；无订单立替明细见下表。
+                    </td></tr>}
                   </tbody>
                 </table>
               </div>
+              {filteredNoOrderAdvanceRows.length > 0 && <section className="mt-4 rounded border bg-white p-4">
+                <h3 className="mb-3 font-semibold">无订单立替（逐条计入立替及支付总额）</h3>
+                <div className="overflow-x-auto">
+                  <table className="management-table w-full min-w-[760px] table-fixed text-center text-sm" data-table="no-order-advance-wages">
+                    <colgroup><col style={{ width: "14%" }} /><col style={{ width: "28%" }} />
+                      <col style={{ width: "20%" }} /><col style={{ width: "18%" }} />
+                      <col style={{ width: "20%" }} /></colgroup>
+                    <thead><tr>{["服务日期", "费用条目", "车辆", "司机", "立替金额"].map(label =>
+                      <th key={label} className="px-3 py-2 text-left">{label}</th>)}</tr></thead>
+                    <tbody>{filteredNoOrderAdvanceRows.map(row => <tr key={row.id} className="border-t">
+                      <td className="px-3 py-2">{row.serviceDate}</td>
+                      <td className="px-3 py-2">{row.detail}</td>
+                      <td className="px-3 py-2">{row.vehicleName} · {row.vehiclePlate}</td>
+                      <td className="px-3 py-2">{row.driverName}</td>
+                      <td className="px-3 py-2 text-right tabular-nums">{formatYen(row.amount)}</td>
+                    </tr>)}</tbody>
+                  </table>
+                </div>
+              </section>}
               <section className="mt-4 rounded border bg-white p-4">
                 <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                   <div>
@@ -6568,8 +6737,9 @@ export default function Home() {
               setDriverWageItemDrafts([]);
             }}
             regionId={activeRegionId === ALL_REGIONS_ID ? null : activeRegionId}
-            rows={buildCompanyDriverFinanceDetails(monthlyFinanceOrders, "")}
+            rows={allDriverPaymentDetails}
             manualItems={driverWageItems} drivers={driverRecords} companies={companyRecords}
+            dataLoading={noOrderAdvanceSummaryLoading} dataError={noOrderAdvanceSummaryError}
             canEdit={currentProfile.role === "admin" && !driverWageItemsMigrationPending}
             pendingSave={pendingSaveCount > 0 || Boolean(persistenceError)}
             onSaveItem={async item => {
@@ -6602,6 +6772,16 @@ export default function Home() {
               if (currentProfile.role !== "admin") { alert("仅管理员可以削除手動项目。"); return; }
               deleteDriverWageItem(item);
             }} />}
+
+          {activeView === "noOrderAdvances" && currentProfile.role === "admin" &&
+            <NoOrderAdvanceAdmin
+              key={activeRegionId}
+              month={financeMonth}
+              onMonthChange={setFinanceMonth}
+              regionId={activeRegionId === ALL_REGIONS_ID ? null : activeRegionId}
+              drivers={driverRecords}
+              vehicles={vehicleRecords}
+            />}
 
           {activeView === "vehicleFinance" && canViewVehicleAndBalanceReports && (
             <FinanceSummaryPanel
@@ -6649,6 +6829,13 @@ export default function Home() {
               }
             >
               <section className="mb-4 min-w-0 rounded-lg border bg-white p-4">
+                {(noOrderAdvanceSummaryLoading || noOrderAdvanceSummaryError) && (
+                  <p role={noOrderAdvanceSummaryError ? "alert" : "status"}
+                    className={`mb-3 rounded border p-3 text-sm ${noOrderAdvanceSummaryError
+                      ? "border-red-200 bg-red-50 text-red-700" : "border-amber-200 bg-amber-50 text-amber-800"}`}>
+                    {noOrderAdvanceSummaryError || "正在读取已审核的无订单立替，暂不能完成车辆统计。"}
+                  </p>
+                )}
                 {selectedVehicleForFinance ? (
                   <>
                     <div className="mb-4">
@@ -6877,12 +7064,13 @@ export default function Home() {
                     <p role="alert" className="rounded border border-red-200 bg-red-50 p-4 text-sm text-red-700">{vehicleSummaryResult.error}</p>
                   ) : (
                     <div className="list-panel overflow-x-auto border bg-white">
-                      <table className="management-table w-full min-w-[1350px] table-fixed text-center text-sm" data-table="vehicle-summary">
+                      <table className="management-table w-full min-w-[1500px] table-fixed text-center text-sm" data-table="vehicle-summary">
                         <colgroup>
-                          <col style={{ width: "9%" }} /><col style={{ width: "17%" }} />
-                          <col style={{ width: "12%" }} /><col style={{ width: "12%" }} />
-                          <col style={{ width: "12%" }} /><col style={{ width: "12%" }} />
-                          <col style={{ width: "13%" }} /><col style={{ width: "13%" }} />
+                          <col style={{ width: "8%" }} /><col style={{ width: "15%" }} />
+                          <col style={{ width: "11%" }} /><col style={{ width: "10%" }} />
+                          <col style={{ width: "11%" }} /><col style={{ width: "10%" }} />
+                          <col style={{ width: "10%" }} /><col style={{ width: "12%" }} />
+                          <col style={{ width: "13%" }} />
                         </colgroup>
                         <thead className="bg-gray-100 text-gray-600">
                           <tr>
@@ -6890,6 +7078,7 @@ export default function Home() {
                             <th className="px-4 py-3 font-semibold">車両番号</th>
                             <th className="px-4 py-3 text-right font-semibold">請求総金額</th>
                             <th className="px-4 py-3 text-right font-semibold">運転士立替</th>
+                            <th className="px-4 py-3 text-right font-semibold">无订单立替</th>
                             <th className="px-4 py-3 text-right font-semibold">会社支付</th>
                             <th className="px-4 py-3 text-right font-semibold">運転士工資</th>
                             <th className="px-4 py-3 text-right font-semibold">固定費用与备品</th>
@@ -6898,7 +7087,7 @@ export default function Home() {
                         </thead>
                         <tbody>
                           {vehicleSummaryResult.rows.length === 0 ? (
-                            <tr><td colSpan={8} className="px-4 py-8 text-center text-gray-500">暂无車両或财务記録</td></tr>
+                            <tr><td colSpan={9} className="px-4 py-8 text-center text-gray-500">暂无車両或财务記録</td></tr>
                           ) : vehicleSummaryResult.rows.map((row) => (
                             <tr key={row.key} className="border-t hover:bg-gray-50">
                               <td className="px-4 py-3">{row.month}</td>
@@ -6907,6 +7096,7 @@ export default function Home() {
                               </td>
                               <td className="px-4 py-3 text-right tabular-nums">{formatYen(row.requestAmount)}</td>
                               <td className="px-4 py-3 text-right tabular-nums">{formatYen(row.driverAdvances)}</td>
+                              <td className="px-4 py-3 text-right tabular-nums">{formatYen(row.noOrderAdvances)}</td>
                               <td className="px-4 py-3 text-right tabular-nums">{formatYen(row.companyExpenses)}</td>
                               <td className="px-4 py-3 text-right tabular-nums">{formatYen(row.driverWages)}</td>
                               <td className="px-4 py-3 text-right tabular-nums">{formatYen(row.fixedExpenses)}</td>
@@ -6919,6 +7109,7 @@ export default function Home() {
                             <td colSpan={2} className="px-4 py-3">合计／利润汇総</td>
                             <td className="px-4 py-3 text-right tabular-nums">{formatYen(vehicleSummaryTotals.requestAmount)}</td>
                             <td className="px-4 py-3 text-right tabular-nums">{formatYen(vehicleSummaryTotals.driverAdvances)}</td>
+                            <td className="px-4 py-3 text-right tabular-nums">{formatYen(vehicleSummaryTotals.noOrderAdvances)}</td>
                             <td className="px-4 py-3 text-right tabular-nums">{formatYen(vehicleSummaryTotals.companyExpenses)}</td>
                             <td className="px-4 py-3 text-right tabular-nums">{formatYen(vehicleSummaryTotals.driverWages)}</td>
                             <td className="px-4 py-3 text-right tabular-nums">{formatYen(vehicleSummaryTotals.fixedExpenses)}</td>
@@ -6931,12 +7122,13 @@ export default function Home() {
                 </div>
               ) : (
               <div className="list-panel overflow-x-auto border bg-white">
-                <table className="management-table w-full min-w-[1350px] table-fixed text-center text-sm" data-table="vehicle-finance">
+                <table className="management-table w-full min-w-[1500px] table-fixed text-center text-sm" data-table="vehicle-finance">
                   <colgroup>
-                    <col style={{ width: "10%" }} /><col style={{ width: "21%" }} />
-                    <col style={{ width: "9%" }} /><col style={{ width: "12%" }} />
-                    <col style={{ width: "12%" }} /><col style={{ width: "12%" }} />
-                    <col style={{ width: "12%" }} /><col style={{ width: "12%" }} />
+                    <col style={{ width: "9%" }} /><col style={{ width: "17%" }} />
+                    <col style={{ width: "8%" }} /><col style={{ width: "11%" }} />
+                    <col style={{ width: "11%" }} /><col style={{ width: "11%" }} />
+                    <col style={{ width: "10%" }} /><col style={{ width: "11%" }} />
+                    <col style={{ width: "12%" }} />
                   </colgroup>
                   <thead className="bg-gray-100 text-gray-600">
                     <tr>
@@ -6945,6 +7137,7 @@ export default function Home() {
                       <th className="px-4 py-3 font-semibold">運転士</th>
                       <th className="px-4 py-3 text-right font-semibold">請求金額</th>
                       <th className="px-4 py-3 text-right font-semibold">運転士総立替</th>
+                      <th className="px-4 py-3 text-right font-semibold">无订单立替</th>
                       <th className="px-4 py-3 text-right font-semibold">会社総支出</th>
                       <th className="px-4 py-3 text-right font-semibold">運転士総工資</th>
                       <th className="px-4 py-3 text-right font-semibold">訂単総利润</th>
@@ -6953,7 +7146,7 @@ export default function Home() {
                   <tbody>
                     {filteredVehicleFinanceDetails.length === 0 ? (
                       <tr>
-                        <td colSpan={8} className="px-4 py-8 text-center text-gray-500">
+                        <td colSpan={9} className="px-4 py-8 text-center text-gray-500">
                           暂无車両财务記録
                         </td>
                       </tr>
@@ -6965,6 +7158,7 @@ export default function Home() {
                           <td className="px-4 py-3">{row.driver}</td>
                           <td className="whitespace-nowrap px-4 py-3 text-right tabular-nums">{formatYen(row.requestAmount)}</td>
                           <td className="whitespace-nowrap px-4 py-3 text-right tabular-nums">{formatYen(row.driverAdvances)}</td>
+                          <td className="whitespace-nowrap px-4 py-3 text-right tabular-nums">{formatYen(row.noOrderAdvances ?? 0)}</td>
                           <td className="whitespace-nowrap px-4 py-3 text-right tabular-nums">{formatYen(row.companyExpenses)}</td>
                           <td className="whitespace-nowrap px-4 py-3 text-right tabular-nums">{formatYen(row.driverWages)}</td>
                           <td className="whitespace-nowrap px-4 py-3 text-right font-semibold tabular-nums">{formatYen(row.profit)}</td>

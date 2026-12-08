@@ -8,11 +8,16 @@ import { createClient } from "@/lib/supabase/browser";
 import { createDriverRequestId, japanDate } from "@/lib/driver/orders";
 import { expenseTotals, financeClaimSchema, financeDataSchema, financeSubmissionSchema,
   financeCategoryLabels, type Expense, type FinanceData, type FinanceCategory } from "@/lib/driver/finance";
+import {
+  driverNoOrderAdvanceDataSchema, noOrderAdvanceClaimSchema, noOrderAdvanceSubmissionSchema,
+  type NoOrderAdvanceClaim, type NoOrderAdvanceItem,
+} from "@/lib/driver/no-order-advances";
 import "./finance.css";
 import { fuelClaimSchema, fuelSubmissionSchema, type FuelClaim } from "@/lib/driver/fuel";
 
 const yen = (value: number) => `¥${value.toLocaleString("ja-JP")}`;
-const labels = { pending: "待后台确认", approved: "已确认入账", rejected: "已退回，請修改后提交" };
+const labels = { pending: "待后台确认", approved: "已确认入账", rejected: "已退回，请修改后提交" };
+const noOrderLabels = { pending: "待审核", approved: "已审核通过", rejected: "已驳回，请修改后重新提交", canceled: "已取消" };
 function tripLabel(item: FinanceData["trips"][number]) {
   return item.orderName?.trim() || "未命名订单";
 }
@@ -40,7 +45,19 @@ export default function DriverFinance({ initialDate, initialAssignmentId, initia
   const [notice, setNotice] = useState("");
   const [revision, setRevision] = useState(0);
   const [receipt, setReceipt] = useState("");
-  const [view, setView] = useState<"claims" | "wages">(initialView ?? "claims");
+  const [view, setView] = useState<"claims" | "wages" | "noOrder">(
+    initialView === "wages" ? "wages" : "claims",
+  );
+  const [noOrderData, setNoOrderData] = useState<{
+    vehicles: { id: string; name: string; plate: string; status: "运营中" | "停运中" }[];
+    claims: NoOrderAdvanceClaim[];
+  } | null>(null);
+  const [noOrderVehicleId, setNoOrderVehicleId] = useState("");
+  const noOrderVehicle = useRef(noOrderVehicleId);
+  const [noOrderItems, setNoOrderItems] = useState<NoOrderAdvanceItem[]>([]);
+  const [noOrderClaimId, setNoOrderClaimId] = useState(() => createDriverRequestId());
+  const [noOrderError, setNoOrderError] = useState("");
+  const [noOrderBusy, setNoOrderBusy] = useState(false);
   const [fuelAmount, setFuelAmount] = useState("");
   const [fuelReceipts, setFuelReceipts] = useState<string[]>([]);
   const [fuelEditing, setFuelEditing] = useState("");
@@ -52,6 +69,7 @@ export default function DriverFinance({ initialDate, initialAssignmentId, initia
   const pickingReceipt = useRef(false);
   const selectedDate = useRef(date);
   const pending = useRef<{ key: string; id: string } | null>(null);
+  const noOrderPending = useRef<{ key: string; id: string } | null>(null);
   const initialTarget = useRef(initialAssignmentId);
   const trip = data?.trips.find(item => item.assignmentId === selected);
   const displayHistorical = trip?.historical && (!trip.orderStartDate || trip.orderStartDate < "2026-12-01");
@@ -71,7 +89,13 @@ export default function DriverFinance({ initialDate, initialAssignmentId, initia
   const fuelDirty =
     Number(fuelAmount || 0) !== (fuelClaim?.amount || 0) ||
     JSON.stringify(fuelReceipts) !== JSON.stringify(fuelClaim?.receipts || []);
-  const dirty = orderDirty || fuelDirty;
+  const noOrderDayClaims = noOrderData?.claims.filter(claim => claim.serviceDate === date) ?? [];
+  const noOrderClaim = noOrderDayClaims.find(claim =>
+    claim.vehicleId === noOrderVehicleId && claim.status !== "canceled");
+  const noOrderCanceledClaims = noOrderDayClaims.filter(claim =>
+    claim.vehicleId === noOrderVehicleId && claim.status === "canceled");
+  const noOrderDirty = JSON.stringify(noOrderItems) !== JSON.stringify(noOrderClaim?.items ?? []);
+  const dirty = orderDirty || fuelDirty || noOrderDirty;
 
   useEffect(() => {
     const controller = new AbortController();
@@ -86,6 +110,34 @@ export default function DriverFinance({ initialDate, initialAssignmentId, initia
         if (!response.ok) throw new Error(result.error || "无法读取财务。");
         const parsed = financeDataSchema.parse(result);
         setData(parsed);
+        try {
+          const noOrderResponse = await fetch(
+            `/api/driver/no-order-advances?month=${encodeURIComponent(month)}`,
+            { cache: "no-store", signal: controller.signal },
+          );
+          const noOrderResult = await noOrderResponse.json();
+          if (controller.signal.aborted || generation.current !== current) return;
+          if (!noOrderResponse.ok) throw new Error(noOrderResult.error || "无订单立替读取失败。");
+          const parsedNoOrder = driverNoOrderAdvanceDataSchema.parse(noOrderResult);
+          setNoOrderData(parsedNoOrder);
+          const selectedVehicleId = parsedNoOrder.vehicles.some(vehicle =>
+            vehicle.id === noOrderVehicle.current)
+            ? noOrderVehicle.current : parsedNoOrder.vehicles[0]?.id ?? "";
+          noOrderVehicle.current = selectedVehicleId;
+          setNoOrderVehicleId(selectedVehicleId);
+          const selectedClaim = parsedNoOrder.claims.find(claim =>
+            claim.serviceDate === selectedDate.current &&
+            claim.vehicleId === selectedVehicleId && claim.status !== "canceled");
+          setNoOrderItems(selectedClaim?.items ?? []);
+          setNoOrderClaimId(selectedClaim?.id ?? createDriverRequestId());
+          noOrderPending.current = null;
+          setNoOrderError("");
+        } catch (cause) {
+          if (controller.signal.aborted) return;
+          console.error("Driver no-order advance load failed.", cause);
+          setNoOrderData(null);
+          setNoOrderError(cause instanceof Error ? cause.message : "无法读取无订单立替。");
+        }
         setFuelAmount(""); setFuelReceipts([]); setFuelEditing(""); setFuelFormOpen(false);
         if (initialTarget.current) {
           const item = parsed.trips.find(trip => trip.assignmentId === initialTarget.current && trip.date === selectedDate.current);
@@ -111,6 +163,7 @@ export default function DriverFinance({ initialDate, initialAssignmentId, initia
         setBusy(false); setLoading(true); setData(null); setSelected(""); setExpenses([]); setHours("");
         setReceipt(""); setNotice(""); setError("");
         setFuelAmount(""); setFuelReceipts([]); setFuelEditing(""); setFuelFormOpen(false);
+        setNoOrderData(null); setNoOrderItems([]); setNoOrderError(""); noOrderPending.current = null;
       }
       else setRevision(value => value + 1);
     }
@@ -120,6 +173,7 @@ export default function DriverFinance({ initialDate, initialAssignmentId, initia
         ++generation.current; controller.abort(); setData(null); setSelected(""); setExpenses([]); setHours("");
         setReceipt(""); setNotice(""); setError(""); pending.current = null; location.replace("/driver/login");
         setFuelAmount(""); setFuelReceipts([]); setFuelEditing(""); setFuelFormOpen(false);
+        setNoOrderData(null); setNoOrderItems([]); setNoOrderError(""); noOrderPending.current = null;
       }
     });
     function cancelPicker() { pickingReceipt.current = false; }
@@ -131,7 +185,7 @@ export default function DriverFinance({ initialDate, initialAssignmentId, initia
     };
   }, [month, revision]);
 
-  function canLeave() { return !dirty || window.confirm("切换会放弃尚未提交的明細，是否继续？"); }
+  function canLeave() { return !dirty || window.confirm("切换会放弃尚未提交的明细，是否继续？"); }
   function changeDate(next: string) {
     if (!next || next === date || !canLeave()) return;
     initialTarget.current = undefined;
@@ -139,6 +193,11 @@ export default function DriverFinance({ initialDate, initialAssignmentId, initia
     if (nextMonth !== month) {
       setLoading(true); setData(null); setMonth(nextMonth);
     }
+    const selectedClaim = noOrderData?.claims.find(claim =>
+      claim.serviceDate === next && claim.vehicleId === noOrderVehicleId && claim.status !== "canceled");
+    setNoOrderItems(selectedClaim?.items ?? []);
+    setNoOrderClaimId(selectedClaim?.id ?? createDriverRequestId());
+    noOrderPending.current = null;
     selectedDate.current = next;
     setDate(next); setSelected(""); setExpenses([]); setHours(""); setReceipt(""); setNotice(""); setError("");
     setFuelAmount(""); setFuelReceipts([]); setFuelEditing(""); setFuelFormOpen(false);
@@ -194,6 +253,91 @@ export default function DriverFinance({ initialDate, initialAssignmentId, initia
       if (current !== generation.current) return;
       console.error("Driver receipt upload failed.", cause); setError(cause instanceof Error ? cause.message : "票据上传失败。");
     } finally { if (current === generation.current) { lock.current = false; setBusy(false); } }
+  }
+  async function uploadNoOrderReceipt(itemId: string, files: FileList | null) {
+    if (!files?.length || lock.current || date > today || !noOrderVehicleId) return;
+    const file = files[0];
+    if (!["image/jpeg", "image/png", "image/webp"].includes(file.type) || file.size > 5242880) {
+      setNoOrderError("小票请使用5MB以内的JPG、PNG或WebP照片。");
+      return;
+    }
+    lock.current = true; setNoOrderBusy(true); setNoOrderError("");
+    const current = generation.current;
+    try {
+      const supabase = createClient("driver");
+      const { data: auth, error: authError } = await supabase.auth.getUser();
+      if (current !== generation.current) return;
+      if (authError || !auth.user) throw new Error("登录已失效，请重新登录。");
+      const extension = file.type === "image/jpeg" ? "jpg" : file.type === "image/png" ? "png" : "webp";
+      const path = `${auth.user.id}/${date}/${noOrderClaimId}/${itemId}/${createDriverRequestId()}.${extension}`;
+      const { error: uploadError } = await supabase.storage
+        .from("driver-no-order-advance-receipts")
+        .upload(path, file, { contentType: file.type, upsert: false });
+      if (current !== generation.current) return;
+      if (uploadError) throw new Error(`小票上传失败：${uploadError.message}`);
+      setNoOrderItems(items => items.map(item => item.id === itemId ? { ...item, receipt: path } : item));
+    } catch (cause) {
+      if (current !== generation.current) return;
+      console.error("Driver no-order receipt upload failed.", cause);
+      setNoOrderError(cause instanceof Error ? cause.message : "小票上传失败。");
+    } finally {
+      if (current === generation.current) { lock.current = false; setNoOrderBusy(false); }
+    }
+  }
+  async function submitNoOrderAdvance() {
+    if (lock.current || !noOrderData || !noOrderVehicleId) return;
+    if (date > today) { setNoOrderError("无订单立替只能申报当天或之前的日期。"); return; }
+    if (noOrderClaim && noOrderClaim.status !== "rejected") {
+      setNoOrderError("此日期和车辆已有申报，不能重复提交。");
+      return;
+    }
+    const content = {
+      id: noOrderClaim?.id ?? noOrderClaimId,
+      serviceDate: date,
+      vehicleId: noOrderVehicleId,
+      expectedVersion: noOrderClaim?.version ?? 0,
+      items: noOrderItems,
+    };
+    const key = JSON.stringify(content);
+    if (noOrderPending.current?.key !== key) {
+      noOrderPending.current = { key, id: createDriverRequestId() };
+    }
+    const parsed = noOrderAdvanceSubmissionSchema.safeParse({
+      ...content, requestId: noOrderPending.current.id,
+    });
+    if (!parsed.success) {
+      setNoOrderError("请填写费用条目和正整数金额，并为每条费用上传一张小票。");
+      return;
+    }
+    lock.current = true; setNoOrderBusy(true); setNoOrderError(""); setNotice("");
+    const current = generation.current;
+    try {
+      const response = await fetch("/api/driver/no-order-advances", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(parsed.data),
+      });
+      const result = await response.json();
+      if (current !== generation.current) return;
+      if (!response.ok) throw new Error(result.error || "无订单立替提交未确认。");
+      const saved = noOrderAdvanceClaimSchema.parse(result.claim);
+      if (saved.id !== content.id || saved.status !== "pending" ||
+        saved.version !== content.expectedVersion + 1) {
+        throw new Error("申报结果与本次请求不一致，请刷新核对。");
+      }
+      setNoOrderData(value => value ? {
+        ...value,
+        claims: [...value.claims.filter(claim => claim.id !== saved.id), saved],
+      } : value);
+      noOrderPending.current = null;
+      setNotice("无订单立替已提交，待管理员审核；审核通过后计入相关月份的给料和车辆成本。");
+    } catch (cause) {
+      if (current !== generation.current) return;
+      console.error("Driver no-order advance submission failed.", cause);
+      setNoOrderError(cause instanceof Error ? cause.message : "无订单立替提交失败。");
+    } finally {
+      if (current === generation.current) { lock.current = false; setNoOrderBusy(false); }
+    }
   }
   async function viewReceipt(path: string, bucket = "driver-finance-receipts") {
     const current = generation.current;
@@ -315,7 +459,7 @@ export default function DriverFinance({ initialDate, initialAssignmentId, initia
     overtime: total.overtime + row.overtime, advances: total.advances + row.advances,
   }), { base: 0, bonus: 0, overtime: 0, advances: 0 });
   return <main className="driver-main driver-finance">
-    <DriverNavigation active="finance" busy={busy} canLeave={canLeave} />
+    <DriverNavigation active="finance" busy={busy || noOrderBusy} canLeave={canLeave} />
     {initialDate && <Link className="driver-link" href={`/driver/history?month=${encodeURIComponent(month)}`}
       onClick={event => { if (busy || !canLeave()) event.preventDefault(); }}>‹ 返回日歴</Link>}
     <h1>财务工資</h1>
@@ -329,26 +473,131 @@ export default function DriverFinance({ initialDate, initialAssignmentId, initia
       </div>
     </section>
     <div className="driver-tabs" aria-label="财务界面">
-      <button type="button" aria-pressed={view === "claims"} onClick={() => { setView("claims"); setReceipt(""); }}>立替申報</button>
-      <button type="button" aria-pressed={view === "wages"} onClick={() => { setView("wages"); setReceipt(""); }}>月工資</button>
+      <button type="button" disabled={busy || noOrderBusy} aria-pressed={view === "claims"} onClick={() => { if (canLeave()) { setView("claims"); setReceipt(""); } }}>立替申报</button>
+      <button type="button" disabled={busy || noOrderBusy} aria-pressed={view === "noOrder"} onClick={() => { if (canLeave()) { setView("noOrder"); setReceipt(""); } }}>无订单立替</button>
+      <button type="button" disabled={busy || noOrderBusy} aria-pressed={view === "wages"} onClick={() => { if (canLeave()) { setView("wages"); setReceipt(""); } }}>月工资</button>
     </div>
     {error && <p className="driver-error" role="alert">{error}</p>}
     {notice && <p className="driver-notice" role="status">{notice}</p>}
     {loading ? <p className="driver-empty">正在读取财务…</p> : data && <>
-      {view === "wages" ? <section className="driver-card"><h2>本月工資</h2>
+      {view === "wages" ? <section className="driver-card"><h2>本月工资</h2>
         <div className="driver-row"><span>基本工資</span><strong>{yen(wages!.base)}</strong></div>
         <div className="driver-row"><span>奖励工資</span><strong>{yen(wages!.bonus)}</strong></div>
         <div className="driver-row"><span>超時工資</span><strong>{yen(wages!.overtime)}</strong></div>
         {data.manualItems.map((item, index) => <div className="driver-row" key={`manual-${index}`}><span>{item.name}</span><strong>{yen(item.amount)}</strong></div>)}
-        <div className="driver-row"><span>后台已记運転士立替</span><strong>{yen(wages!.advances)}</strong></div>
+        <div className="driver-row"><span>后台已记立替（含无订单立替）</span><strong>{yen(wages!.advances)}</strong></div>
         <details><summary>按日工資及立替明細</summary>{data.wages.map((row, index) =>
           <div className="driver-row" key={`${row.date}-${index}`}><span>{row.date}</span><strong>{yen(row.base + row.bonus + row.overtime + row.advances)}</strong></div>)}</details>
         <div className="driver-row"><span>应発金額</span><strong>{yen(wages!.base + wages!.bonus + wages!.overtime + wages!.advances +
           data.manualItems.reduce((sum, item) => sum + item.amount, 0))}</strong></div>
       </section> : <>
-      <div className="finance-date-row"><label className="driver-field">用車日期<input type="date" value={date} disabled={busy}
+      <div className="finance-date-row"><label className="driver-field">{view === "noOrder" ? "申报日期" : "用车日期"}<input type="date" value={date} disabled={busy || noOrderBusy}
+        max={view === "noOrder" ? today : undefined}
         onChange={event => changeDate(event.target.value)} /></label>
-        <button className="driver-link" type="button" disabled={busy} onClick={() => changeDate(japanDate())}>当日</button></div>
+        <button className="driver-link" type="button" disabled={busy || noOrderBusy} onClick={() => changeDate(japanDate())}>当日</button></div>
+      {view === "noOrder" ? <>
+        {noOrderError && <p className="driver-error" role="alert">{noOrderError}</p>}
+        {!noOrderData && !noOrderError && <p className="driver-empty">正在读取无订单立替…</p>}
+        {noOrderData && <>
+          <section className="driver-card">
+            <h2>无订单立替申报</h2>
+            <p className="driver-muted">请选择车辆和日期，并为每笔费用填写条目、金额及一张小票。仅可申报当天或之前的费用。</p>
+            {dayTrips.length > 0 && <div className="driver-notice" role="note">
+              <p>所选日期已有订单。如果这笔费用与订单相关，建议通过订单立替申报；仍可继续提交无订单立替。</p>
+              {dayTrips.map(item => <Link className="driver-link" key={item.assignmentId}
+                href={`/driver/finance?date=${encodeURIComponent(date)}&assignmentId=${encodeURIComponent(item.assignmentId)}`}
+                onClick={event => { if (!canLeave()) event.preventDefault(); }}>
+                查看订单：{tripLabel(item)}
+              </Link>)}
+            </div>}
+            <label className="driver-field">车辆编号<select value={noOrderVehicleId} disabled={busy || noOrderBusy || !noOrderData.vehicles.length}
+              onChange={event => {
+                if (!canLeave()) return;
+                const nextVehicleId = event.target.value;
+                noOrderVehicle.current = nextVehicleId;
+                const selectedClaim = noOrderData.claims.find(claim =>
+                  claim.serviceDate === date && claim.vehicleId === nextVehicleId && claim.status !== "canceled");
+                setNoOrderVehicleId(nextVehicleId);
+                setNoOrderItems(selectedClaim?.items ?? []);
+                setNoOrderClaimId(selectedClaim?.id ?? createDriverRequestId());
+                noOrderPending.current = null;
+              }}>
+              <option value="">请选择车辆</option>{noOrderData.vehicles.map(vehicle =>
+                <option key={vehicle.id} value={vehicle.id}>{vehicle.name} · {vehicle.plate}（{vehicle.status}）</option>)}
+            </select></label>
+            {futureDate && <p className="driver-error" role="alert">无订单立替不能选择未来日期。</p>}
+            {!noOrderData.vehicles.length && <p className="driver-error" role="alert">当前没有可选择的车辆，请联系管理员。</p>}
+            {noOrderClaim && <section className={`finance-status finance-status-${noOrderClaim.status}`}
+              aria-label={noOrderLabels[noOrderClaim.status]}>
+              <h3>{noOrderLabels[noOrderClaim.status]} · {noOrderClaim.companyName || "无所属公司"}</h3>
+              {noOrderClaim.reviewNote && <p className="driver-muted">审核意见：{noOrderClaim.reviewNote}</p>}
+              {noOrderClaim.items.map((item, index) => <div key={item.id}>
+                <div className="driver-row"><span>{item.detail}</span><strong>{yen(item.amount)}</strong></div>
+                <button className="driver-link" type="button" onClick={() =>
+                  void viewReceipt(item.receipt, "driver-no-order-advance-receipts")}>查看小票 {index + 1}</button>
+              </div>)}
+            </section>}
+            {noOrderClaim && noOrderClaim.status !== "rejected" && <p className="driver-muted">
+              {noOrderClaim.status === "pending" ? "申报审核期间不可修改。" : "审核通过后不可由司机修改。"}
+            </p>}
+            {noOrderClaim?.status === "rejected" && <p className="driver-muted">
+              修改后重新提交会保留原审核记录。
+            </p>}
+            {!noOrderClaim || noOrderClaim.status === "rejected" ? <>
+              <fieldset className="finance-fields" disabled={busy || noOrderBusy || futureDate || !noOrderVehicleId}>
+                <button className="driver-link" type="button" disabled={noOrderItems.length >= 50}
+                  onClick={() => setNoOrderItems(items => [...items, {
+                    id: createDriverRequestId(), detail: "", amount: 0, receipt: "",
+                  }])}>＋添加费用条目</button>
+                {noOrderItems.map((item, index) => <div className="finance-expense" key={item.id}>
+                  <h3>费用 {index + 1}</h3>
+                  <div className="finance-expense-row">
+                    <label className="driver-field">条目<input maxLength={200} value={item.detail}
+                      onChange={event => setNoOrderItems(items => items.map(value =>
+                        value.id === item.id ? { ...value, detail: event.target.value } : value))} /></label>
+                    <label className="driver-field">金额（JPY）<input type="number" min="1" max="99999999999999"
+                      step="1" inputMode="numeric" value={item.amount || ""}
+                      onChange={event => setNoOrderItems(items => items.map(value =>
+                        value.id === item.id ? { ...value, amount: Number(event.target.value) } : value))}
+                      onWheel={event => event.currentTarget.blur()} /></label>
+                  </div>
+                  {!item.receipt ? <label className="driver-field">拍摄或上传小票
+                    <span className="finance-file-picker"><span aria-hidden="true">拍摄／选择照片</span>
+                      <input type="file" accept="image/jpeg,image/png,image/webp" capture="environment"
+                        onClick={() => { pickingReceipt.current = true; }}
+                        onChange={event => { pickingReceipt.current = false;
+                          void uploadNoOrderReceipt(item.id, event.target.files); event.target.value = ""; }} />
+                    </span>
+                  </label> : <div><p className="driver-muted">已上传1张小票</p>
+                    <button className="driver-link" type="button" onClick={() =>
+                      void viewReceipt(item.receipt, "driver-no-order-advance-receipts")}>查看小票</button>
+                    <button className="driver-link" type="button" onClick={() => setNoOrderItems(items =>
+                      items.map(value => value.id === item.id ? { ...value, receipt: "" } : value))}>更换小票</button>
+                  </div>}
+                  <button className="driver-link" type="button" onClick={() =>
+                    setNoOrderItems(items => items.filter(value => value.id !== item.id))}>删除此条目</button>
+                </div>)}
+              </fieldset>
+              <div className="driver-row"><span>申报金额合计</span>
+                <strong>{yen(noOrderItems.reduce((sum, item) => sum + (Number.isFinite(item.amount) ? item.amount : 0), 0))}</strong>
+              </div>
+              <button className="driver-button" type="button" disabled={busy || noOrderBusy || futureDate ||
+                !noOrderVehicleId || !noOrderItems.length} onClick={() => void submitNoOrderAdvance()}>
+                {noOrderBusy ? "正在处理…" : noOrderClaim ? "修改并重新提交" : "提交无订单立替"}
+              </button>
+            </> : null}
+          </section>
+          {noOrderCanceledClaims.map(claim => <section className="driver-card" key={`canceled-${claim.id}`}>
+            <h2>已取消的历史申报 · {claim.companyName || "无所属公司"}</h2>
+            <p className="driver-muted">取消原因：{claim.cancelNote}</p>
+            {claim.items.map((item, index) => <div className="driver-row" key={item.id}>
+              <span>{item.detail}</span><strong>{yen(item.amount)}</strong>
+              <button className="driver-link" type="button" onClick={() =>
+                void viewReceipt(item.receipt, "driver-no-order-advance-receipts")}>查看小票 {index + 1}</button>
+            </div>)}
+          </section>)}
+        </>}
+      </> : <>
       <label className="driver-field">選択当天訂単<select value={selected} disabled={busy} onChange={event => choose(event.target.value)}>
         <option value="">請選択当天訂単</option>{dayTrips.map(item =>
           <option key={item.assignmentId} value={item.assignmentId}>{tripLabel(item)}</option>)}
@@ -452,6 +701,7 @@ export default function DriverFinance({ initialDate, initialAssignmentId, initia
         <div className="driver-row"><span>運転士立替合计</span><strong>{yen(dayTotals.company + dayTotals.trip)}</strong></div>
         <p className="driver-muted">所选日期全部訂単，包含待审、已确认、退回及当前草稿，不代表已報销金額。</p>
       </section>
+      </>}
       </>}
     </>}
     {receipt && <ReceiptDialog receipt={{ url: receipt, detail: "運転士财务票据" }} close={() => setReceipt("")} />}

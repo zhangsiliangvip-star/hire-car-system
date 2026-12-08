@@ -5,6 +5,10 @@ import { isDriverActionOrigin } from "@/lib/driver/assignment-action";
 import { isDriverPwaTestMode } from "@/lib/driver/test-runtime";
 import { financeClaimSchema, financeDataSchema, financeSubmissionSchema } from "@/lib/driver/finance";
 import { fuelClaimSchema } from "@/lib/driver/fuel";
+import {
+  driverNoOrderAdvanceDataSchema,
+  includeApprovedNoOrderAdvancesInWages,
+} from "@/lib/driver/no-order-advances";
 
 export async function GET(request: Request) {
   try {
@@ -40,10 +44,20 @@ export async function GET(request: Request) {
     const historicalTrips = z.array(financeDataSchema.shape.trips.element).parse(
       z.object({ trips: z.array(financeDataSchema.shape.trips.element) }).strict().parse(historical.data).trips,
     );
+    const noOrder = await identity.supabase.rpc("driver_no_order_advance_data", {
+      target_month: parsed.data.month,
+    });
+    if (noOrder.error) {
+      console.error("Driver no-order advance wage data rejected.", { code: noOrder.error.code });
+      return jsonResponse({ error: "无订单立替工资统计读取失败，请重试。" }, { status: 503 });
+    }
     const fuelClaims = z.array(fuelClaimSchema).parse(fuel.data);
     const finance = financeDataSchema.omit({ fuelClaims: true }).parse(data);
+    const noOrderData = driverNoOrderAdvanceDataSchema.parse(noOrder.data);
     return jsonResponse(financeDataSchema.parse({
-      ...finance, trips: [...finance.trips, ...historicalTrips], fuelClaims,
+      ...finance, trips: [...finance.trips, ...historicalTrips],
+      wages: includeApprovedNoOrderAdvancesInWages(finance.wages, noOrderData.claims),
+      fuelClaims,
     }));
   } catch (error) {
     console.error("Driver finance read failed.", error);

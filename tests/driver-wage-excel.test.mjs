@@ -132,6 +132,7 @@ test("salary Excel action scopes saved rows/items, blocks duplicate exports and 
     driverWageExcelDownloadingRef: { current: false }, activeRegionId: "tokyo", ALL_REGIONS_ID: "all",
     selectedDriverFinanceDriver: "Selected", driverFinanceCompanyLabel: "Selected company",
     financeMonth: data.month, regionNameById: new Map([["tokyo", "Tokyo"]]),
+    noOrderAdvanceSummaryLoading: false, noOrderAdvanceSummaryError: "",
     filteredDriverFinanceDetails: rows, selectedDriverWageItems: data.manualItems,
     setDriverWageExcelDownloading: value => busy.push(value), alert: value => alerts.push(value),
     downloadDriverWageExcel: async value => calls.push(value),
@@ -154,7 +155,7 @@ test("salary Excel action scopes saved rows/items, blocks duplicate exports and 
   await context.run();
   assert.equal(context.driverWageExcelDownloadingRef.current, false);
   assert.ok(alerts.includes("Write failed"));
-  assert.match(source, /onClick=\{exportDriverWageExcel\}[\s\S]*?disabled=\{driverWageExcelDownloading\}/);
+  assert.match(source, /onClick=\{exportDriverWageExcel\}[\s\S]*?disabled=\{[^}]*driverWageExcelDownloading[^}]*\}/);
 });
 
 test("company workbook preserves region groups, distinct days, office lines and signed summary totals", async () => {
@@ -221,13 +222,14 @@ test("company Excel download creates a genuine XLSX with the company filename", 
 test("company Excel action retains month/company/region scope, prevents duplicates and reports errors", async () => {
   const source = readFileSync(new URL("../app/page.tsx", import.meta.url), "utf8");
   const start = source.indexOf("  async function exportCompanyWages()");
-  const block = source.slice(start, source.indexOf("  const filteredVehicleFinanceDetails", start));
+  const block = source.slice(start, source.indexOf("  const orderVehicleFinanceDetails", start));
   const calls = [], busy = [], alerts = [];
   const context = {
     companyWageExcelDownloadingRef: { current: false }, companyDriverFinanceDetails: rows,
     monthDriverWageItems: [{ driver: "Test", companyName: "Company", name: "Deduction", amount: -100 }],
     financeMonth: "2026-10", driverFinanceCompanyLabel: "Company", activeRegionId: "all",
     ALL_REGIONS_ID: "all", regionNameById: new Map(),
+    noOrderAdvanceSummaryLoading: false, noOrderAdvanceSummaryError: "",
     setCompanyWageExcelDownloading: value => busy.push(value), alert: value => alerts.push(value),
     downloadCompanyWageExcel: async value => calls.push(value), Error,
   };
@@ -251,5 +253,5 @@ test("company Excel action retains month/company/region scope, prevents duplicat
   context.companyDriverFinanceDetails = []; context.monthDriverWageItems = [];
   await context.run(); assert.equal(calls.length, 1);
   assert.doesNotMatch(block, /printCompanyWages/);
-  assert.match(source, /onClick=\{exportCompanyWages\}\s+disabled=\{companyWageExcelDownloading\}\s+className="table-action-button table-action-button--excel/);
+  assert.match(source, /onClick=\{exportCompanyWages\}\s+disabled=\{[^}]*companyWageExcelDownloading[^}]*\}\s+className="table-action-button table-action-button--excel/);
 });

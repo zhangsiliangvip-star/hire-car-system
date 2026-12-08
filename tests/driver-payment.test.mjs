@@ -571,7 +571,7 @@ test("preview is sandboxed and payment management is directly after salary stati
   const start = source.indexOf('{activeView === "driverPayments"');
   const end = source.indexOf('{activeView === "vehicleFinance"', start);
   const panel = source.slice(start, end);
-  assert.match(panel, /buildCompanyDriverFinanceDetails\(monthlyFinanceOrders, ""\)/);
+  assert.match(panel, /rows=\{allDriverPaymentDetails\}/);
   assert.match(panel, /manualItems=\{driverWageItems\}/);
   assert.match(panel, /setDriverWageItems/);
   assert.match(panel, /await waitForDriverWageItems/);
