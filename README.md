@@ -12,6 +12,8 @@ Vehicle inspection and compulsory-liability expiry editors accept Japanese era/y
 
 ## Driver payment management
 
+No-order advance statuses use distinct labels, and canceled claims remain visible with a gray background and stay excluded from totals. The driver tab notes that the feature is for Hokkaido without restricting other regions. Apply `20270115000000_no_order_advance_actor_names.sql` before deploying the updated interface: its administrator-only v2 RPC displays each history operator's current account or linked driver name, or an explicit unknown/system label. It leaves the original RPC unchanged for older application versions.
+
 After applying the finance migrations through `20270106000000` in order, new driver 社報／旅報 advances are pending until an administrator confirms them. Review is per order, service date, driver, category and submission; confirmed amounts are booked once, become read-only for drivers, and additional expenses can be submitted separately. The driver interface shows confirmed items in green above the entry fields, pending items in yellow, rejected items in red with their reason, and unsent items without a status background.
 
 Apply `20270107000000_advance_review_active_assignments.sql` to allow approval before a driver confirms or completes an active trip. Revoked assignments, cancelled orders and changed driver or financial data still block approval.

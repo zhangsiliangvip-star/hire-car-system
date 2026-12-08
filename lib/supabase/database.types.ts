@@ -204,6 +204,13 @@ export type Database = {
         };
         Returns: Json;
       };
+      admin_driver_no_order_advances_v2: {
+        Args: {
+          target_month: string; target_region?: string | null; target_date?: string | null;
+          target_driver?: string | null; target_vehicle?: string | null; target_status?: string | null;
+        };
+        Returns: Json;
+      };
       staff_no_order_advance_summary: {
         Args: { target_month: string; target_region?: string | null };
         Returns: Json;

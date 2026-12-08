@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import Image from "next/image";
 import { createClient } from "@/lib/supabase/browser";
 import {
-  noOrderAdvanceAdminRowSchema,
+  noOrderAdvanceAdminRowWithActorNamesSchema,
   type NoOrderAdvanceAdminRow,
 } from "@/lib/driver/no-order-advances";
 import type { Driver, Vehicle } from "@/lib/domain";
@@ -16,6 +16,12 @@ const statuses = {
   approved: "已通过",
   rejected: "已驳回",
   canceled: "已取消",
+} as const;
+const statusColors = {
+  pending: "border-amber-300 bg-amber-100 text-amber-900",
+  approved: "border-emerald-300 bg-emerald-100 text-emerald-900",
+  rejected: "border-rose-300 bg-rose-100 text-rose-900",
+  canceled: "border-slate-300 bg-slate-200 text-slate-800",
 } as const;
 
 type Props = {
@@ -42,7 +48,7 @@ export function NoOrderAdvanceAdmin({ month, onMonthChange, regionId, drivers, v
 
   useEffect(() => {
     const controller = new AbortController();
-    const params = new URLSearchParams({ month });
+    const params = new URLSearchParams({ month, actorNames: "true" });
     if (regionId) params.set("region", regionId);
     if (date) params.set("date", date);
     if (driverId) params.set("driver", driverId);
@@ -63,7 +69,7 @@ export function NoOrderAdvanceAdmin({ month, onMonthChange, regionId, drivers, v
             typeof result.error === "string" ? result.error : "无法读取无订单立替。";
           throw new Error(message);
         }
-        setRows(z.array(noOrderAdvanceAdminRowSchema).parse(result));
+        setRows(z.array(noOrderAdvanceAdminRowWithActorNamesSchema).parse(result));
       } catch (cause) {
         if (controller.signal.aborted) return;
         console.error("Admin no-order advance load failed.", cause);
@@ -167,12 +173,15 @@ export function NoOrderAdvanceAdmin({ month, onMonthChange, regionId, drivers, v
       !rows.length ? <p className="rounded border bg-white p-6 text-slate-500">当前筛选没有无订单立替记录。</p> :
       <div className="space-y-4">{rows.map(row => {
         const total = row.items.reduce((sum, item) => sum + item.amount, 0);
-        return <article key={row.id} className="rounded-xl border bg-white p-4 shadow-sm">
+        return <article key={row.id} className={`rounded-xl border p-4 shadow-sm ${
+          row.status === "canceled" ? "border-slate-300 bg-slate-100" : "bg-white"
+        }`}>
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
               <h3 className="font-semibold">{row.driverName} · {row.serviceDate} · {row.vehicleName}（{row.vehiclePlate}）</h3>
               <p className="mt-1 text-sm text-slate-600">{row.companyName || "无所属会社"} ·
-                <span className="ml-1 font-semibold">{statuses[row.status]}</span> · 版本 {row.version}</p>
+                <span className={`ml-1 inline-block rounded-full border px-2 py-0.5 font-semibold ${statusColors[row.status]}`}>
+                  {statuses[row.status]}</span> · 版本 {row.version}</p>
             </div>
             <strong className="text-lg tabular-nums">{yen(total)}</strong>
           </div>
@@ -212,7 +221,8 @@ export function NoOrderAdvanceAdmin({ month, onMonthChange, regionId, drivers, v
                       {typeof item.amount === "number" ? ` · ${yen(item.amount)}` : ""}
                     </li>)}
                   </ul>}
-                  <span className="block text-xs">操作人：{event.actorId || "系统"}</span>
+                  <span className="block text-xs">操作人：{event.actorName}
+                    {event.actorId && event.actorName !== "未知账号" ? "（当前名称）" : ""}</span>
                 </li>;
               })}
             </ol>

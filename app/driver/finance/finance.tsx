@@ -474,7 +474,7 @@ export default function DriverFinance({ initialDate, initialAssignmentId, initia
     </section>
     <div className="driver-tabs" aria-label="财务界面">
       <button type="button" disabled={busy || noOrderBusy} aria-pressed={view === "claims"} onClick={() => { if (canLeave()) { setView("claims"); setReceipt(""); } }}>立替申报</button>
-      <button type="button" disabled={busy || noOrderBusy} aria-pressed={view === "noOrder"} onClick={() => { if (canLeave()) { setView("noOrder"); setReceipt(""); } }}>无订单立替</button>
+      <button type="button" disabled={busy || noOrderBusy} aria-pressed={view === "noOrder"} onClick={() => { if (canLeave()) { setView("noOrder"); setReceipt(""); } }}>无订单立替<br /><small>（北海道用）</small></button>
       <button type="button" disabled={busy || noOrderBusy} aria-pressed={view === "wages"} onClick={() => { if (canLeave()) { setView("wages"); setReceipt(""); } }}>月工资</button>
     </div>
     {error && <p className="driver-error" role="alert">{error}</p>}

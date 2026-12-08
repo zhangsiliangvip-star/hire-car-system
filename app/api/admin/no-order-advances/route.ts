@@ -4,6 +4,7 @@ import { isDriverActionOrigin } from "@/lib/driver/assignment-action";
 import { isDriverPwaEnabled, isDriverPwaTestMode } from "@/lib/driver/test-runtime";
 import {
   noOrderAdvanceAdminRowSchema,
+  noOrderAdvanceAdminRowWithActorNamesSchema,
   noOrderAdvanceCancelSchema,
   noOrderAdvanceClaimSchema,
   noOrderAdvanceReviewSchema,
@@ -17,6 +18,7 @@ const querySchema = z.object({
   driver: z.uuid().optional(),
   vehicle: z.uuid().optional(),
   status: z.enum(["pending", "approved", "rejected", "canceled"]).optional(),
+  actorNames: z.literal("true").optional(),
 }).strict();
 
 export async function GET(request: Request) {
@@ -32,7 +34,8 @@ export async function GET(request: Request) {
     if (parsed.data.date && parsed.data.date.slice(0, 7) !== parsed.data.month) {
       return jsonResponse({ error: "日期须在所选月份内。" }, { status: 400 });
     }
-    const { data, error } = await supabase.rpc("admin_driver_no_order_advances", {
+    const { data, error } = await supabase.rpc(parsed.data.actorNames
+      ? "admin_driver_no_order_advances_v2" : "admin_driver_no_order_advances", {
       target_month: parsed.data.month,
       target_region: parsed.data.region ?? null,
       target_date: parsed.data.date ?? null,
@@ -41,7 +44,8 @@ export async function GET(request: Request) {
       target_status: parsed.data.status ?? null,
     });
     if (error) throw error;
-    return jsonResponse(z.array(noOrderAdvanceAdminRowSchema).parse(data));
+    return jsonResponse(z.array(parsed.data.actorNames
+      ? noOrderAdvanceAdminRowWithActorNamesSchema : noOrderAdvanceAdminRowSchema).parse(data));
   } catch (error) {
     console.error("Admin no-order advance read failed.", error);
     return jsonResponse({ error: "无法读取无订单立替，请重试。" }, { status: 503 });

@@ -56,15 +56,21 @@ export const noOrderAdvanceSummaryRowSchema = z.object({
   amount: z.number().int().positive().max(99999999999999),
 }).strict();
 
+const noOrderAdvanceEventSchema = z.object({
+  occurredAt: z.iso.datetime({ offset: true }),
+  actorId: z.uuid().nullable(),
+  snapshot: z.record(z.string(), z.unknown()),
+}).strict();
+
 export const noOrderAdvanceAdminRowSchema = noOrderAdvanceClaimSchema.extend({
   driverName: z.string(),
   vehicleName: z.string(),
   vehiclePlate: z.string(),
-  events: z.array(z.object({
-    occurredAt: z.iso.datetime({ offset: true }),
-    actorId: z.uuid().nullable(),
-    snapshot: z.record(z.string(), z.unknown()),
-  }).strict()),
+  events: z.array(noOrderAdvanceEventSchema),
+});
+
+export const noOrderAdvanceAdminRowWithActorNamesSchema = noOrderAdvanceAdminRowSchema.extend({
+  events: z.array(noOrderAdvanceEventSchema.extend({ actorName: z.string().min(1) })),
 }).strict();
 
 export const noOrderAdvanceSubmissionSchema = z.object({
@@ -98,7 +104,7 @@ export type NoOrderAdvanceItem = z.infer<typeof noOrderAdvanceItemSchema>;
 export type NoOrderAdvanceClaim = z.infer<typeof noOrderAdvanceClaimSchema>;
 export type NoOrderAdvanceVehicle = z.infer<typeof noOrderAdvanceVehicleSchema>;
 export type NoOrderAdvanceSummaryRow = z.infer<typeof noOrderAdvanceSummaryRowSchema>;
-export type NoOrderAdvanceAdminRow = z.infer<typeof noOrderAdvanceAdminRowSchema>;
+export type NoOrderAdvanceAdminRow = z.infer<typeof noOrderAdvanceAdminRowWithActorNamesSchema>;
 
 export function includeApprovedNoOrderAdvancesInWages(
   wages: { date: string; base: number; bonus: number; overtime: number; advances: number }[],
