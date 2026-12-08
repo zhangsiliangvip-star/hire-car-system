@@ -517,6 +517,17 @@ test("historical claims show their source, submit with the history flag and excl
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(calls[0].historical, true);
 });
+test("unassigned orders starting in December allow fuel and are not labelled historical", () => {
+  const h = renderFinance({ today: "2026-12-27" });
+  useEligibleFuel(h);
+  h.states[2].trips[0].historical = true;
+  for (const [orderStartDate, allowed] of [["2026-11-30", false], ["2026-12-01", true]]) {
+    h.states[2].trips[0].orderStartDate = orderStartDate;
+    const html = h.render();
+    assert.equal(h.buttons.some(button => button.children === "＋添加燃油費"), allowed);
+    assert.equal(html.includes(" · 历史訂単"), !allowed);
+  }
+});
 test("top buttons switch exclusive views while preserving the claim draft", () => {
   const h = renderFinance();
   assert.ok(h.html.includes("運転士立替汇総"));

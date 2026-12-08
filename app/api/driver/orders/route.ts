@@ -66,7 +66,7 @@ export async function GET(request: Request) {
       }));
       trips.push(...batch);
     }
-    const { data: historyRows, error: historyError } = await supabase.rpc("driver_historical_orders", { target_date: date! });
+    const { data: historyRows, error: historyError } = await supabase.rpc("driver_historical_orders_v2", { target_date: date! });
     if (historyError || !historyRows) {
       console.error("Driver historical orders query failed.", { code: historyError?.code });
       return jsonResponse({ error: "无法读取歴史行程，請重试。" }, { status: 503 });

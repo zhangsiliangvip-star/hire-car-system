@@ -26,7 +26,7 @@ export const financeSubmissionSchema = z.object({
 export const financeClaimSchema = z.object({
   claimId: z.uuid().optional(),
   assignmentId: z.uuid(), version: z.number().int().positive(),
-  historical: z.boolean().optional(), legacyUnverified: z.boolean().optional(),
+  historical: z.boolean().optional(), displayHistorical: z.boolean().optional(), legacyUnverified: z.boolean().optional(),
   category: financeCategorySchema,
   status: z.enum(["pending", "approved", "rejected"]),
   expenses: z.array(expenseSchema).max(50), overtimeHours: z.number(),
@@ -35,7 +35,7 @@ export const financeClaimSchema = z.object({
 export const financeTripSchema = z.object({
   assignmentId: z.uuid(), date: z.iso.date(), orderName: z.string().optional(),
   pickup: z.string(), destination: z.string(),
-  historical: z.boolean().optional(),
+  historical: z.boolean().optional(), orderStartDate: z.iso.date().optional(),
   existingOvertimeHours: z.number().nonnegative(),
   claims: z.array(financeClaimSchema),
 }).strict();

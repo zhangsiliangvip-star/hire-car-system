@@ -137,7 +137,7 @@ function ReviewDialog({ rows, name, busy, blocked, error, notice, close, review,
         return <section key={key} className="rounded border p-3" aria-label={`${row.date} ${label(row)}待审核`}>
           <div className="flex flex-wrap justify-between gap-2 text-sm font-semibold">
             <h3 className="min-w-0 break-words">{row.date} · {row.driverName} · {label(row)}
-              {row.kind === "finance" && row.claim.historical ? " · 歴史訂単" : ""}</h3>
+              {row.kind === "finance" && (row.claim.displayHistorical ?? row.claim.historical) ? " · 歴史訂単" : ""}</h3>
             <span>{amount === null && row.kind === "finance" ? `${row.claim.overtimeHours} 小時` : `${amount?.toLocaleString("ja-JP")} JPY`}</span>
           </div>
           {row.kind === "finance" && row.claim.expenses.map(item =>

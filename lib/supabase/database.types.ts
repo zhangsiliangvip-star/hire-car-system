@@ -247,6 +247,15 @@ export type Database = {
           vehicle_number: string; order_name: string; trip_summary: string; notes: string;
         }[];
       };
+      driver_historical_orders_v2: {
+        Args: { target_date: string };
+        Returns: {
+          order_id: string; service_date: string; departure_time: string;
+          pickup: string; destination: string; vehicle: string;
+          vehicle_number: string; order_name: string; trip_summary: string; notes: string;
+          order_start_date: string;
+        }[];
+      };
       driver_calendar: {
         Args: { range_start: string; range_end: string };
         Returns: {

@@ -377,6 +377,114 @@ test("advance review accepts active trip statuses and preserves booking safeguar
   assert.equal(await scalar("select status as value from public.driver_finance_claims where claim_id=$1", [claim.claimId]), "pending");
 });
 
+test("administrator reviews an eligible unassigned driver's advances without using the administrator's driver identity", async t => {
+  const { db, scalar, day, advance } = await fixture(t, { reviewWorkflow: true });
+  await db.exec(`
+    delete from public.driver_assignments where id='${assignment}';
+    alter table public.orders add column time text not null default '09:00';
+    create function public.service_driver_name(o public.orders, day date) returns text
+      language sql as $$select coalesce(o.finance_by_date->day::text->>'driver',o.driver)$$;
+    create or replace function public.driver_identity() returns table(driver_id uuid,region_id uuid,driver_name text)
+      language sql as $$select '${driver}'::uuid,'${region}'::uuid,'Test Driver'::text
+        where current_setting('test.actor',true)='driver'$$;
+    create or replace function public.driver_historical_orders(day date) returns table(order_id uuid,service_date date)
+      language sql as $$select '${order}'::uuid,day from public.driver_identity()$$;
+    select set_config('test.actor','driver',false);
+  `);
+  const company = await advance({ history: true, amount: 1500 });
+  const trip = await advance({ history: true, category: "trip", amount: 700 });
+  const review = claim => scalar("select public.review_driver_advance($1,$2,$3,'approved','',$4) as value",
+    [link, claim.category, claim.version, claim.claimId]);
+  await db.exec("select set_config('test.actor','admin',false)");
+  await assert.rejects(review(company), /Historical order changed/);
+  assert.equal((await day()).driverAdvanceCompanyReport, 100);
+  await db.exec(read("20270109000000_historical_advance_review_identity"));
+
+  await db.exec("create or replace function public.is_admin() returns boolean language sql as $$select false$$");
+  await assert.rejects(review(company), /Admin required/);
+  await db.exec("create or replace function public.is_admin() returns boolean language sql as $$select true$$");
+  await assert.rejects(review({ ...company, version: company.version + 1 }), /Pending category changed/);
+  await db.query("update public.orders set status='キャンセル' where id=$1", [order]);
+  await assert.rejects(review(company), /Historical order changed/);
+  await db.query("update public.orders set status='予約',driver='Other Driver' where id=$1", [order]);
+  await assert.rejects(review(company), /Historical order changed/);
+  await db.query("update public.orders set driver='Test Driver',off_dates=array[$2::date] where id=$1", [order, date]);
+  await assert.rejects(review(company), /Historical order changed/);
+  await db.query("update public.orders set off_dates='{}' where id=$1", [order]);
+  await db.query("insert into public.drivers values($1,$2,'Test Driver')", [ids[8], region]);
+  await assert.rejects(review(company), /Historical order changed/);
+  await db.query("delete from public.drivers where id=$1", [ids[8]]);
+  await db.query("insert into public.driver_assignments values($1,$2,$3,$4,'assigned',$5)",
+    [assignment, order, driver, region, date]);
+  await assert.rejects(review(company), /Historical order changed/);
+  await db.query("delete from public.driver_assignments where id=$1", [assignment]);
+  await db.query("update public.driver_finance_claims set region_id=$2 where claim_id=$1", [company.claimId, ids[9]]);
+  await assert.rejects(review(company), /Historical order changed/);
+  await db.query("update public.driver_finance_claims set region_id=$2 where claim_id=$1", [company.claimId, region]);
+  await db.query("update public.orders set finance_by_date=jsonb_set(finance_by_date,$2,'999') where id=$1",
+    [order, [date, "driverAdvanceCompanyReport"]]);
+  await assert.rejects(review(company), /Category finance\/driver changed/);
+  await db.query("update public.orders set finance_by_date=jsonb_set(finance_by_date,$2,'100') where id=$1",
+    [order, [date, "driverAdvanceCompanyReport"]]);
+  assert.equal((await review(company)).status, "approved");
+  assert.equal((await day()).driverAdvanceCompanyReport, 1600);
+  assert.equal((await review(trip)).status, "approved");
+  assert.equal((await day()).driverAdvanceTripReport, 900);
+  await assert.rejects(review(company), /Pending category changed/);
+  assert.equal((await day()).driverAdvanceCompanyReport, 1600);
+});
+
+test("unassigned December orders remain visible and reviewable without becoming historical by service date", async t => {
+  const { db, scalar, advance } = await fixture(t, { reviewWorkflow: true, serviceDate: "2026-12-03" });
+  await db.exec(`
+    delete from public.driver_assignments where id='${assignment}';
+    alter table public.orders add column time text not null default '09:00', add column notes text not null default '';
+    alter table public.driver_historical_finance_links add column created_by uuid;
+    alter table public.driver_historical_finance_links add unique(order_id,service_date,driver_id);
+    alter table public.driver_historical_finance_links alter column id set default gen_random_uuid();
+    alter table public.driver_finance_claims add column legacy_unverified boolean not null default false;
+    create function public.service_driver_name(o public.orders, day date) returns text
+      language sql as $$select coalesce(o.finance_by_date->day::text->>'driver',o.driver)$$;
+    create function public.service_vehicle_name(o public.orders, day date) returns text language sql as $$select o.vehicle$$;
+    create function public.service_vehicle_plate(o public.orders, day date) returns text language sql as $$select o.vehicle_plate$$;
+    drop function public.driver_historical_orders(date);
+  `);
+  await db.exec(definition(read("20261114000000_driver_historical_orders"), "driver_historical_orders"));
+  await db.exec(definition(historical, "ensure_driver_historical_finance_links"));
+  await db.exec(read("20270109000000_historical_advance_review_identity"));
+  await db.exec(read("20270110000000_driver_unassigned_order_visibility"));
+  const list = day => scalar("select coalesce(jsonb_agg(to_jsonb(h)),'[]') as value from public.driver_historical_orders_v2($1) h", [day]);
+  assert.equal((await list("2026-12-03"))[0].order_start_date, "2026-12-03");
+  await db.query("update public.orders set date='2026-11-30' where id=$1", [order]);
+  const old = await list("2026-12-03");
+  assert.equal(old[0].order_start_date, "2026-11-30");
+  await db.query("update public.orders set date='2026-12-01',end_date='2026-12-20' where id=$1", [order]);
+  assert.equal((await list("2026-12-20"))[0].order_start_date, "2026-12-01");
+  await db.query("insert into public.driver_assignments values($1,$2,$3,$4,'revoked','2026-12-03')",
+    [assignment, order, driver, region]);
+  assert.equal((await list("2026-12-03")).length, 1);
+  const claim = await advance({ history: true });
+  assert.equal(claim.displayHistorical, false);
+  assert.equal((await scalar("select public.review_driver_advance($1,'company',$2,'approved','',$3) as value",
+    [link, claim.version, claim.claimId])).status, "approved");
+  await db.query("update public.driver_assignments set status='assigned' where id=$1", [assignment]);
+  assert.equal((await list("2026-12-03")).length, 0);
+  const future = await scalar("select ((now() at time zone 'Asia/Tokyo')::date+1)::text as value");
+  await db.query("update public.orders set end_date=$2 where id=$1", [order, future]);
+  assert.equal((await list(future))[0].order_start_date, "2026-12-01");
+  await scalar("select public.ensure_driver_historical_finance_links($1) as value", [future.slice(0,7)]);
+  const futureLink = await scalar(`select id as value from public.driver_historical_finance_links
+    where order_id=$1 and service_date=$2 and driver_id=$3`, [order, future, driver]);
+  const items = JSON.stringify([{ id: expenseId, type: "company", detail: "Future", amount: 25, receipts: [] }]);
+  await assert.rejects(scalar("select public.submit_driver_historical_finance($1,'overtime',0,$2,'[]',1) as value",
+    [futureLink, ids[11]]), /Future overtime unavailable/);
+  const pending = await scalar("select public.submit_driver_historical_finance($1,'company',0,$2,$3,0) as value",
+    [futureLink, ids[12], items]);
+  assert.equal(pending.status, "pending");
+  assert.equal((await scalar("select public.review_driver_advance($1,'company',$2,'approved','',$3) as value",
+    [futureLink, pending.version, pending.claimId])).status, "approved");
+});
+
 test("advance submissions await review and allow a new submission after approval", async t => {
   const { scalar, day, advance, request } = await fixture(t, { reviewWorkflow: true });
   for (const history of [false, true]) {
@@ -845,6 +953,116 @@ test("multiple fuel items post once, revise by delta, and lock at the first subm
   await db.exec(`update public.orders set finance_by_date=jsonb_set(finance_by_date,'{${date},fuelCost}','5000') where id='${order}'`);
   await assert.rejects(submit(first.id, edited.version, request(), 1500, paths[0]), /Fuel account changed/);
   assert.equal((await day()).fuelCost, 5000);
+});
+
+test("unassigned December order fuel posts once and preserves receipts, ownership and account safeguards", async t => {
+  const date = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Tokyo" }).format(new Date());
+  const { db, scalar, day, request } = await fixture(t, { reviewWorkflow: true, serviceDate: date });
+  await db.exec(`
+    delete from public.driver_assignments where id='${assignment}';
+    alter table public.orders add column time text not null default '09:00', add column notes text not null default '';
+    alter table public.driver_assignments add column version bigint not null default 1,
+      add column revoked_at timestamptz, add column created_by uuid;
+    alter table public.driver_auth_links add column user_id uuid, add column region_id uuid, add column status text;
+    update public.driver_auth_links set user_id='${driver}',region_id='${region}',status='active';
+    alter table public.profiles add column account_type text, add column role text;
+    update public.profiles set account_type='driver',role='user';
+    alter table public.driver_historical_finance_links add column created_by uuid;
+    alter table public.driver_historical_finance_links add unique(order_id,service_date,driver_id);
+    alter table public.driver_historical_finance_links add unique(id,driver_id,region_id);
+    create table public.driver_assignment_events(assignment_id uuid,actor_user_id uuid,event_type text);
+    create function public.service_driver_name(o public.orders, day date) returns text
+      language sql as $$select coalesce(o.finance_by_date->day::text->>'driver',o.driver)$$;
+    create function public.service_vehicle_name(o public.orders, day date) returns text language sql as $$select o.vehicle$$;
+    create function public.service_vehicle_plate(o public.orders, day date) returns text language sql as $$select o.vehicle_plate$$;
+    drop function public.driver_historical_orders(date);
+  `);
+  await db.exec(definition(read("20261114000000_driver_historical_orders"), "driver_historical_orders"));
+  await db.exec(definition(historical, "ensure_driver_historical_finance_links"));
+  await db.exec(read("20261225000000_historical_advance_confirmation"));
+  await db.exec(read("20261226000000_fuel_receipt_conflict"));
+  await db.exec(read("20261227000000_fuel_retry_account_conflict"));
+  await db.exec(read("20270103000000_fuel_manual_amount_source"));
+  await db.exec("alter table public.driver_daily_fuel_events add column occurred_at timestamptz not null default now()");
+  await db.exec(read("20270106000000_driver_fuel_multiple_items"));
+  await db.exec(read("20270109000000_historical_advance_review_identity"));
+  await db.exec(read("20270110000000_driver_unassigned_order_visibility"));
+  await db.exec(definition(pwa, "sync_driver_order"));
+  await db.exec(definition(pwa, "sync_driver_order_change"));
+  await db.exec(read("20270111000000_unassigned_driver_fuel"));
+  await db.exec(definition(historical, "staff_order_receipts"));
+  await db.exec("alter function public.staff_order_receipts(uuid,date) rename to staff_order_driver_receipts");
+  await db.exec(definition(historical, "can_read_approved_order_receipt"));
+  await db.exec(definition(pwa, "admin_driver_daily_fuel"));
+  await db.exec(definition(read("20261118000000_order_cascade_delete"), "delete_orders_with_related_data"));
+  const projectionMigration = read("20261229000000_admin_order_advance_projections");
+  await db.exec(projectionMigration.slice(projectionMigration.indexOf("do $patch$")));
+  await db.exec(`
+    alter table public.driver_finance_events add column historical_link_id uuid;
+    create table public.driver_daily_reports(id uuid,header jsonb);
+    create table public.driver_report_events(report_id uuid);
+    create table public.admin_order_advance_items(order_id uuid,receipts jsonb);
+    create table public.admin_order_advance_events(order_id uuid);
+  `);
+  await db.exec(read("20270112000000_unassigned_fuel_receipts"));
+  await db.query("update public.orders set finance_by_date=jsonb_set(finance_by_date,$2,'0') where id=$1",
+    [order, [date, "fuelCost"]]);
+  const path = `${driver}/${date}/${expenseId}.jpg`;
+  await db.query("insert into storage.objects values('driver-fuel-receipts',$1)", [path]);
+  const submit = (fuelId, version, key, amount, subject = link) =>
+    scalar("select public.submit_driver_fuel_item($1,$2,$3,$4,$5,$6,$7) as value",
+      [date, subject, fuelId, version, key, amount, JSON.stringify([path])]);
+  assert.equal(await scalar("select public.can_access_driver_fuel_receipt($1,true) as value", [path]), true);
+  await assert.rejects(submit(null, 0, request(), 1000, ids[9]), /Active own fuel day required/);
+  await db.query("update public.orders set date='2026-11-30' where id=$1", [order]);
+  await assert.rejects(submit(null, 0, request(), 1000), /Active own fuel day required/);
+  await db.query("update public.orders set date=$2 where id=$1", [order, date]);
+  await db.exec(`create trigger sync_driver_order_after_change after insert or update on public.orders
+    for each row execute function public.sync_driver_order_change()`);
+  const key = request();
+  const first = await submit(null, 0, key, 1000);
+  assert.equal(first.status, "approved");
+  assert.equal(first.assignmentId, link);
+  assert.equal((await day()).fuelCost, 1000);
+  assert.equal(await scalar("select count(*)::int as value from public.driver_assignments where order_id=$1", [order]), 0);
+  assert.equal((await scalar("select public.driver_historical_finance_data_v2($1) as value", [date.slice(0,7)])).trips[0].assignmentId, link);
+  assert.equal((await submit(null, 0, key, 1000)).id, first.id);
+  assert.equal((await day()).fuelCost, 1000);
+  const livePath = `${driver}/${date}/${ids[9]}.jpg`;
+  await db.query("insert into storage.objects values('driver-fuel-receipts',$1)", [livePath]);
+  await db.query("update public.orders set finance_by_date=jsonb_set(finance_by_date,$2,'0') where id=$1",
+    [otherOrder, [date, "fuelCost"]]);
+  const live = await scalar("select public.submit_driver_fuel_item($1,$2,null,0,$3,500,$4) as value",
+    [date, otherAssignment, request(), JSON.stringify([livePath])]);
+  assert.equal(live.status, "approved");
+  assert.equal((await day(otherOrder)).fuelCost, 500);
+  assert.equal((await scalar("select public.staff_order_driver_receipts($1,$2) as value", [order,date]))[0].path, path);
+  assert.equal(await scalar("select public.can_read_approved_order_receipt('driver-fuel-receipts',$1) as value", [path]), true);
+  assert.ok((await scalar("select public.admin_driver_daily_fuel($1) as value", [date.slice(0,7)]))
+    .some(row => row.claim.id === first.id));
+  await db.exec(`create or replace function public.is_admin() returns boolean language sql as $$select false$$;
+    update public.profiles set region_id='${ids[9]}'`);
+  assert.equal(await scalar("select public.can_read_approved_order_receipt('driver-fuel-receipts',$1) as value", [path]), false);
+  await db.exec(`create or replace function public.is_admin() returns boolean language sql as $$select true$$;
+    update public.profiles set region_id='${region}'`);
+  await db.exec(`create or replace function public.driver_identity() returns table(driver_id uuid,region_id uuid,driver_name text)
+    language sql as $$select '${ids[9]}'::uuid,'${region}'::uuid,'Other Driver'::text$$`);
+  await assert.rejects(submit(first.id, first.version, request(), 1400), /Active own fuel day required/);
+  await db.exec(`create or replace function public.driver_identity() returns table(driver_id uuid,region_id uuid,driver_name text)
+    language sql as $$select '${driver}'::uuid,'${region}'::uuid,'Test Driver'::text$$`);
+  await assert.rejects(submit(null, 0, request(), 1000), /Receipt already used/);
+  const edited = await submit(first.id, first.version, request(), 1400);
+  assert.equal(edited.version, first.version + 1);
+  assert.equal((await day()).fuelCost, 1400);
+  await db.query("update public.orders set finance_by_date=jsonb_set(finance_by_date,$2,'5000') where id=$1",
+    [order, [date, "fuelCost"]]);
+  await assert.rejects(submit(first.id, edited.version, request(), 1500), /Fuel account changed/);
+  assert.equal((await day()).fuelCost, 5000);
+  assert.equal(await scalar("select amount as value from public.driver_daily_fuel where id=$1", [first.id]), 1400);
+  const removed = await scalar("select public.delete_orders_with_related_data(array[$1]::uuid[]) as value", [order]);
+  assert.ok(removed.some(receipt => receipt.bucket === "driver-fuel-receipts" && receipt.path === path));
+  assert.equal(await scalar("select count(*)::int as value from public.driver_daily_fuel where id=$1", [first.id]), 0);
+  assert.equal(await scalar("select count(*)::int as value from public.driver_daily_fuel_events where fuel_id=$1", [first.id]), 0);
 });
 
 test("multi-fuel migration preserves protected historical records and derives their first time from audit events", async t => {

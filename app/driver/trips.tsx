@@ -261,7 +261,7 @@ export default function DriverTrips({ assignmentId, orderId }: { assignmentId?: 
         <div className="driver-toolbar"><div><span className="driver-muted">配車時間</span>
           <time className="driver-time block">{trip.time || "待定"}</time></div>
           <span className={`driver-status ${trip.status === "assigned" ? "pending" : ""}`}>
-            {"historical" in trip ? "历史訂単（只读）" : tripStatusLabels[trip.status]}</span></div>
+            {"historical" in trip ? trip.orderStartDate >= "2026-12-01" ? "訂単（只读）" : "历史訂単（只读）" : tripStatusLabels[trip.status]}</span></div>
         <div className="my-3 space-y-3">
           <TripLocation label="上車地点" address={trip.pickup} />
           <TripLocation label="下車地点" address={trip.destination} />

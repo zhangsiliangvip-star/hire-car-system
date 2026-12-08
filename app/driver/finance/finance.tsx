@@ -54,7 +54,9 @@ export default function DriverFinance({ initialDate, initialAssignmentId, initia
   const pending = useRef<{ key: string; id: string } | null>(null);
   const initialTarget = useRef(initialAssignmentId);
   const trip = data?.trips.find(item => item.assignmentId === selected);
-  const fuelEligible = date >= "2026-12-01" && !trip?.historical;
+  const displayHistorical = trip?.historical && (!trip.orderStartDate || trip.orderStartDate < "2026-12-01");
+  const fuelEligible = date >= "2026-12-01" && (!trip?.historical ||
+    (trip.orderStartDate !== undefined && trip.orderStartDate >= "2026-12-01"));
   const overtimeClaim = trip?.claims.find(item => item.category === "overtime");
   const fuelClaim = data?.fuelClaims.find(item => item.id === fuelEditing);
   const advanceSections = (["company", "trip"] as const).map(category => {
@@ -354,7 +356,7 @@ export default function DriverFinance({ initialDate, initialAssignmentId, initia
       {!dayTrips.length && <p className="driver-empty">当天暂无本人可申報的行程。</p>}
       {trip && advanceSections.map(({ category, claim, confirmed }) =>
         <section className="driver-card" key={category} aria-label={financeCategoryLabels[category]}>
-        <h2>{financeCategoryLabels[category]}{trip.historical ? " · 历史訂単" : ""}</h2>
+        <h2>{financeCategoryLabels[category]}{displayHistorical ? " · 历史訂単" : ""}</h2>
         <p className="driver-muted">{category === "company" ? "此费用无需向发单方请求" : "此费用需要向发单方额外请求"}</p>
         {claim && <p className="driver-muted">{labels[claim.status]} {claim.reviewNote}</p>}
         {confirmed.map(approved => <div className="finance-status finance-status-approved" key={approved.claimId ?? `${approved.category}-${approved.submittedAt}`}>
@@ -400,7 +402,7 @@ export default function DriverFinance({ initialDate, initialAssignmentId, initia
         <button className="driver-button" disabled={busy} value={category} onClick={handleAdvanceSubmit}>{busy ? "正在处理…" : `保存${financeCategoryLabels[category]}并提交`}</button>
       </section>)}
       {trip && <section className="driver-card">
-        <h2>超時申報{trip.historical ? " · 历史訂単" : ""}</h2>
+        <h2>超時申報{displayHistorical ? " · 历史訂単" : ""}</h2>
         {overtimeClaim && <p className="driver-muted">{labels[overtimeClaim.status]} {overtimeClaim.reviewNote}</p>}
           <label className="driver-field">超時小時数<input type="number" min="0" max="999" step="0.01" inputMode="decimal"
             disabled={busy || futureDate}
@@ -410,7 +412,7 @@ export default function DriverFinance({ initialDate, initialAssignmentId, initia
       </section>}
       {trip && <section className="driver-card"><h2>当日燃油費</h2>
         {futureDate && <p className="driver-muted">未到用車日期，暂不能申報燃油費。</p>}
-        {trip.historical && <p className="driver-muted">历史行程的燃油費需联系管理员处理。</p>}
+        {trip.historical && !fuelEligible && <p className="driver-muted">历史行程的燃油費需联系管理员处理。</p>}
         {!trip.historical && !fuelEligible && <p className="driver-muted">2026年12月1日前用車的燃油費請联系管理员处理。</p>}
         {selectedFuelClaims.map((claim, index) => <div className={`finance-status finance-status-${claim.status}`} key={claim.id}>
           <div className="driver-row"><span>燃油費 {index + 1}</span><strong>{yen(claim.amount)}</strong></div>

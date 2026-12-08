@@ -138,7 +138,7 @@ export default function Review() {
       const totals = expenseTotals(row.claim.expenses);
       const key = rowKey(row);
       return <section className="driver-card" key={key}>
-        <h2>{row.date} · {row.driverName}{row.claim.historical ? " · 歴史訂単" : ""}</h2><p>{row.pickup} → {row.destination}</p>
+        <h2>{row.date} · {row.driverName}{(row.claim.displayHistorical ?? row.claim.historical) ? " · 歴史訂単" : ""}</h2><p>{row.pickup} → {row.destination}</p>
         <h3>{financeCategoryLabels[row.claim.category]}</h3>
         <p>{row.claim.category === "overtime" ? `超時 ${row.claim.overtimeHours} 小時` :
           `¥${(totals.company + totals.trip).toLocaleString()}`} · {row.claim.status === "pending" ? "待确认" : row.claim.status === "approved" ? "已入账" : "已退回"}</p>

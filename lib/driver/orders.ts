@@ -60,6 +60,7 @@ export const historicalDriverTripSchema = z.object({
   order_name: z.string(),
   trip_summary: z.string(),
   notes: z.string(),
+  order_start_date: z.iso.date(),
 }).strict();
 
 export type HistoricalDriverTrip = Omit<DriverTrip, "assignmentId" | "status" | "version"> & {
@@ -67,6 +68,7 @@ export type HistoricalDriverTrip = Omit<DriverTrip, "assignmentId" | "status" | 
   status: "historical";
   version: 0;
   historical: true;
+  orderStartDate: string;
 };
 
 export type DriverTripItem = DriverTrip | HistoricalDriverTrip;
@@ -85,6 +87,7 @@ export function projectHistoricalDriverTrip(row: unknown): HistoricalDriverTrip 
     status: "historical",
     version: 0,
     historical: true,
+    orderStartDate: parsed.order_start_date,
     details: {
       orderName: parsed.order_name,
       tripSummary: parsed.trip_summary,

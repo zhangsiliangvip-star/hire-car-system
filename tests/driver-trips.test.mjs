@@ -21,6 +21,7 @@ function load(relative, mocks = {}, globals = {}) {
     exports: compiledModule.exports, module: compiledModule,
     require: (name) => Object.hasOwn(mocks, name) ? mocks[name] :
       name === "@/components/driver-trip-notes" ? load("components/driver-trip-notes.tsx", { ...mocks, react: React }) :
+      name === "@/lib/driver/report-draft" ? load("lib/driver/report-draft.ts", mocks) :
       name === "@/lib/flight-tracking" ? load("lib/flight-tracking.ts", mocks) :
       name === "@/app/driver/navigation" ? load("app/driver/navigation.tsx", mocks) : require(name),
     process, Request, Response, Headers, URL, Intl, Date, crypto: webcrypto,
@@ -56,7 +57,7 @@ function route(relative, { deny, data = [], error = null, historyData = [], hist
             vehicleNumber: "足立300い4968", depot: null,
           }] },
         };
-        if (name === "driver_historical_orders") return { data: historyData, error: historyError };
+        if (name === "driver_historical_orders_v2") return { data: historyData, error: historyError };
         return { data, error };
       } } } },
   };
@@ -121,20 +122,20 @@ test("historical driver projection is read-only and has a strict safe-field allo
   const historical = orders.projectHistoricalDriverTrip({
     order_id: "a6000000-0000-4000-8000-000000000001", service_date: "2026-10-26", departure_time: "08:00",
     pickup: "Airport", destination: "Hotel", vehicle: "Test car", vehicle_number: "Plate",
-    order_name: "Order", trip_summary: "Summary", notes: "Notes",
+    order_name: "Order", trip_summary: "Summary", notes: "Notes", order_start_date: "2026-10-26",
   });
   assert.equal(historical.historical, true);
   assert.equal(historical.status, "historical");
   assert.equal(historical.assignmentId, null);
   assert.equal(historical.details.flightNumber, "");
   assert.deepEqual(Object.keys(historical).sort(), [
-    "assignmentId","date","destination","details","historical","orderId","pickup",
+    "assignmentId","date","destination","details","historical","orderId","orderStartDate","pickup",
     "status","time","vehicle","vehicleNumber","version",
   ].sort());
   assert.throws(() => orders.projectHistoricalDriverTrip({
     order_id: "a6000000-0000-4000-8000-000000000001", service_date: "2026-10-26", departure_time: "08:00",
     pickup: "Airport", destination: "Hotel", vehicle: "Test car", vehicle_number: "Plate",
-    order_name: "Order", trip_summary: "Summary", notes: "Notes", order_price: 10,
+    order_name: "Order", trip_summary: "Summary", notes: "Notes", order_start_date: "2026-10-26", order_price: 10,
   }));
 });
 test("execution actions allow one step forward or backward including completed to in-service", () => {
@@ -268,6 +269,22 @@ test("historical trip cards stay read-only without explanatory clutter", () => {
     for (const action of Object.values(orders.tripActions)) {
       assert.equal(html.includes(`>${action.label}</button>`), false);
     }
+  }
+});
+test("unassigned trip labels use the order start date, not the service date", () => {
+  for (const [orderStartDate, historical] of [["2026-11-30", true], ["2026-12-01", false]]) {
+    let cursor = 0;
+    const trip = { ...orders.projectDriverTripDetail({ ...row, service_date: "2026-12-03",
+      flight_number: "", order_name: "Order", trip_summary: "", notes: "" }),
+      historical: true, assignmentId: null, status: "historical", orderStartDate };
+    const values = ["2026-12-03", { name: "Driver" }, [trip], false, "", "", 0, false, false, {}];
+    const Component = load("app/driver/trips.tsx", {
+      react: { ...React, useEffect() {}, useRef: value => ({ current: value }), useState: () => [values[cursor++], () => {}] },
+      "next/link": { default: "a" }, "@/lib/supabase/browser": {}, "@/lib/driver/orders": orders,
+    }).default;
+    const html = renderToStaticMarkup(React.createElement(Component));
+    assert.equal(html.includes("历史訂単（只读）"), historical);
+    if (!historical) assert.match(html, /訂単（只读）/);
   }
 });
 test("driver portal slogans replace the home banner and personalized name greeting", () => {
@@ -478,7 +495,7 @@ test("past-date API adds only strictly projected read-only historical orders", a
   const handler = route(getRoute, { historyData: [{
     order_id: "a6000000-0000-4000-8000-000000000001", service_date: "2026-10-26", departure_time: "08:00",
     pickup: "Airport", destination: "Hotel", vehicle: "Test car", vehicle_number: "Plate",
-    order_name: "Order", trip_summary: "Summary", notes: "Notes",
+    order_name: "Order", trip_summary: "Summary", notes: "Notes", order_start_date: "2026-10-26",
   }] });
   const response = await handler.GET(get("?date=2026-10-26"));
   assert.equal(response.status, 200);
@@ -487,7 +504,7 @@ test("past-date API adds only strictly projected read-only historical orders", a
   assert.equal(body.trips[0].historical, true);
   assert.equal(body.trips[0].assignmentId, null);
   assert.equal(body.trips[0].vehicleNumber, "Plate");
-  assert.deepEqual(handler.calls.map(call => call.name), ["driver_orders", "driver_historical_orders"]);
+  assert.deepEqual(handler.calls.map(call => call.name), ["driver_orders", "driver_historical_orders_v2"]);
 });
 test("vehicle numbers are assignment/date matched and failures never silently become blank plates", async () => {
   const data = [{ ...row, order_name: "Order", trip_summary: "", notes: "" }];
