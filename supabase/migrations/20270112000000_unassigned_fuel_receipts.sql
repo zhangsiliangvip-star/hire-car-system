@@ -53,10 +53,16 @@ begin
  definition:=replace(definition,original,
   $new$where fuel.assignment_id = any(assignment_ids) or fuel.historical_link_id = any(historical_link_ids)$new$);
  original:=$old$select f.id from public.driver_daily_fuel f where f.assignment_id = any(assignment_ids)$old$;
- if position(original in definition)=0 then raise exception 'Unexpected fuel event snapshot'; end if;
- definition:=replace(definition,original,
-  $new$select f.id from public.driver_daily_fuel f
+ if position(original in definition)>0 then
+  definition:=replace(definition,original,
+   $new$select f.id from public.driver_daily_fuel f
             where f.assignment_id = any(assignment_ids) or f.historical_link_id = any(historical_link_ids)$new$);
+ elsif position('public.business_recovery_snapshots' in definition)>0
+    or position('delete from public.driver_daily_fuel_events' in definition)=0
+    or (length(definition)-length(replace(definition,'public.driver_daily_fuel_events','')))
+      <> length('public.driver_daily_fuel_events') then
+  raise exception 'Unexpected fuel event snapshot';
+ end if;
  original:=$old$select id from public.driver_daily_fuel where assignment_id = any(assignment_ids)$old$;
  if position(original in definition)=0 then raise exception 'Unexpected fuel event deletion'; end if;
  definition:=replace(definition,original,

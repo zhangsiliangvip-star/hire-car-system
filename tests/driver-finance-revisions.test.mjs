@@ -1005,6 +1005,8 @@ test("unassigned December order fuel posts once and preserves receipts, ownershi
     create table public.admin_order_advance_events(order_id uuid);
   `);
   await db.exec(read("20270112000000_unassigned_fuel_receipts"));
+  await db.exec(read("20270114000000_historical_fuel_delete_scope"));
+  await db.exec(read("20270114000000_historical_fuel_delete_scope"));
   await db.query("update public.orders set finance_by_date=jsonb_set(finance_by_date,$2,'0') where id=$1",
     [order, [date, "fuelCost"]]);
   const path = `${driver}/${date}/${expenseId}.jpg`;
@@ -1063,6 +1065,41 @@ test("unassigned December order fuel posts once and preserves receipts, ownershi
   assert.ok(removed.some(receipt => receipt.bucket === "driver-fuel-receipts" && receipt.path === path));
   assert.equal(await scalar("select count(*)::int as value from public.driver_daily_fuel where id=$1", [first.id]), 0);
   assert.equal(await scalar("select count(*)::int as value from public.driver_daily_fuel_events where fuel_id=$1", [first.id]), 0);
+});
+
+test("historical fuel deletion migration handles known snapshot and non-snapshot functions idempotently", async t => {
+  const db = new PGlite();
+  t.after(() => db.close());
+  const base = definition(read("20261118000000_order_cascade_delete"), "delete_orders_with_related_data")
+    .replace("create function", "create or replace function");
+  const getDefinition = async () => (await db.query(
+    "select pg_get_functiondef('public.delete_orders_with_related_data(uuid[])'::regprocedure) as definition"
+  )).rows[0].definition;
+  const migration = read("20270114000000_historical_fuel_delete_scope");
+  const deletion = "delete from public.driver_daily_fuel_events";
+  const snapshot = `perform 1 from public.driver_daily_fuel_events e
+    where e.fuel_id in (select f.id from public.driver_daily_fuel f where f.assignment_id = any(assignment_ids));
+  `;
+
+  for (const withSnapshot of [false, true]) {
+    await db.exec(withSnapshot ? base.replace(deletion, snapshot + deletion) : base);
+    await db.exec(migration);
+    const patched = await getDefinition();
+    assert.match(patched, /where fuel\.assignment_id = any\(assignment_ids\)\s+or fuel\.historical_link_id = any\(historical_link_ids\)/);
+    assert.match(patched, /select id from public\.driver_daily_fuel\s+where assignment_id = any\(assignment_ids\) or historical_link_id = any\(historical_link_ids\)/);
+    assert.match(patched, /delete from public\.driver_daily_fuel where assignment_id = any\(assignment_ids\)\s+or historical_link_id = any\(historical_link_ids\)/);
+    if (withSnapshot) {
+      assert.match(patched, /select f\.id from public\.driver_daily_fuel f\s+where f\.assignment_id = any\(assignment_ids\) or f\.historical_link_id = any\(historical_link_ids\)/);
+    }
+    await db.exec(migration);
+    assert.equal(await getDefinition(), patched);
+  }
+
+  await db.exec(base.replace(deletion, snapshot.replace("select f.id", "select f.id::uuid") + deletion));
+  await assert.rejects(db.exec(migration), /Unexpected fuel event snapshot scope/);
+  await db.exec("rollback");
+  await db.exec(base.replace(deletion, "perform 1 from public.business_recovery_snapshots;\n  " + deletion));
+  await assert.rejects(db.exec(migration), /Unexpected fuel event snapshot scope/);
 });
 
 test("multi-fuel migration preserves protected historical records and derives their first time from audit events", async t => {
