@@ -20,6 +20,15 @@ export function filterDriversByEmploymentType<T extends Pick<Driver, "employment
   return drivers.filter((driver) => (driver.employmentType ?? "常勤") === employmentType);
 }
 
+export function filterDriversByEmploymentStatus<
+  T extends Pick<Driver, "employmentStatus">
+>(
+  drivers: readonly T[],
+  employmentStatus: NonNullable<Driver["employmentStatus"]>,
+): T[] {
+  return drivers.filter((driver) => driver.employmentStatus === employmentStatus);
+}
+
 export function sortDriversByReading<T extends Pick<Driver, "id" | "name"> & { reading?: string | null }>(
   drivers: T[],
 ) {

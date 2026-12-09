@@ -11122,6 +11122,7 @@ export default function Home() {
           allowManual={driverSelectionTarget !== "driver-finance-filter"}
           emptyLabel={driverSelectionTarget === "driver-finance-filter" ? "全部運転士" : "未安排運転士"}
           showServiceDays={driverSelectionTarget !== "driver-finance-filter"}
+          showActiveDriversFilter={driverSelectionTarget === "driver-finance-filter"}
           onClose={() => setDriverSelectionTarget(null)}
           onSelect={(name) => {
             if (driverSelectionTarget === "batch") {
