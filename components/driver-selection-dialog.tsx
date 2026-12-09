@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { shiftStatusSchema, type ShiftStatusDay } from "@/lib/driver/shifts";
-import { sortDriversByMonthlyAttendance } from "@/lib/driver-selection";
+import { filterDriversByEmploymentStatus, sortDriversByMonthlyAttendance } from "@/lib/driver-selection";
 import { getJapanDate } from "@/lib/vehicle-compliance";
 import { isDriverLicenseExpired } from "@/lib/driver-license";
 
@@ -15,6 +15,7 @@ type Props = {
   blockedNames?: string[];
   emptyLabel?: string;
   showServiceDays?: boolean;
+  showActiveDriversFilter?: boolean;
   serviceDates?: string[];
   enforceLicense?: boolean;
   today?: string;
@@ -29,11 +30,13 @@ export function DriverSelectionDialog({
   blockedNames = [],
   emptyLabel = "未安排運転士",
   showServiceDays = true,
+  showActiveDriversFilter = false,
   serviceDates = [],
   enforceLicense = true,
   today = getJapanDate(),
 }: Props) {
   const [search, setSearch] = useState("");
+  const [onlyActiveDrivers, setOnlyActiveDrivers] = useState(true);
   const [manualName, setManualName] = useState("");
   const dialogRef = useRef<HTMLElement>(null);
   const [restDays, setRestDays] = useState<{ key: string; days: ShiftStatusDay[] } | null>(null);
@@ -69,7 +72,10 @@ export function DriverSelectionDialog({
     return () => { if (previous instanceof HTMLElement) previous.focus(); };
   }, []);
   const searchTerm = search.trim().toLocaleLowerCase();
-  const matches = sortDriversByMonthlyAttendance(drivers.filter((driver) =>
+  const selectableDrivers = showActiveDriversFilter && onlyActiveDrivers
+    ? filterDriversByEmploymentStatus(drivers, "在職")
+    : drivers;
+  const matches = sortDriversByMonthlyAttendance(selectableDrivers.filter((driver) =>
     (!enforceLicense || driver.employmentStatus !== "離職") &&
     (driver.name.toLocaleLowerCase().includes(searchTerm) ||
     driver.reading?.toLocaleLowerCase().includes(searchTerm))));
@@ -122,6 +128,16 @@ export function DriverSelectionDialog({
             <p className="mb-4 text-sm text-gray-500">按前月及当月出勤日数从多到少排列；同一天多单计1天，出勤日数相同则按姓名读音排序。</p>
             <p className="mb-4 text-xs text-gray-500">按预约服务日期统计，优先采用每日财务記録中的運転士；排除休运日、取消訂単及未来日期，不作为考勤证明。</p>
           </>
+        )}
+        {showActiveDriversFilter && (
+          <label className="mb-3 inline-flex items-center gap-2 text-sm text-gray-700">
+            <input
+              type="checkbox"
+              checked={onlyActiveDrivers}
+              onChange={(event) => setOnlyActiveDrivers(event.target.checked)}
+            />
+            只显示在职司机
+          </label>
         )}
         <input aria-label="搜索運転士" placeholder="搜索運転士姓名" value={search}
           onChange={(event) => setSearch(event.target.value)} className="mb-4 w-full rounded border p-3" />

@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { Company, Driver, DriverWageItem } from "@/lib/domain";
+import { filterDriversByEmploymentStatus } from "@/lib/driver-selection";
 import { buildDriverPaymentInvoiceHtml, createDriverPaymentInvoice, summarizeDriverPayments,
   type DriverPaymentRow, type DriverPaymentSummary } from "@/lib/driver-payment";
 import { downloadDriverPaymentInvoices } from "@/lib/driver-payment-download";
@@ -33,6 +34,7 @@ export function DriverPayments({ month, onMonthChange, regionId, rows, manualIte
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState("");
   const [driverSearch, setDriverSearch] = useState("");
+  const [onlyActiveDrivers, setOnlyActiveDrivers] = useState(true);
   const [showDriverPicker, setShowDriverPicker] = useState(false);
   const driverPickerRef = useRef<HTMLElement>(null);
   const lock = useRef(false);
@@ -63,7 +65,10 @@ export function DriverPayments({ month, onMonthChange, regionId, rows, manualIte
   const selectedDriver = scoped.some(item => item.driver === driver) ? driver : "";
   const searchText = (value: string) => value.normalize("NFKC").toLocaleLowerCase();
   const keywords = searchText(driverSearch).trim().split(/\s+/).filter(Boolean);
+  const activeDriverKeys = new Set(filterDriversByEmploymentStatus(drivers, "在職")
+    .map(record => JSON.stringify([record.regionId ?? null, record.name])));
   const matched = scoped.filter(item => {
+    if (onlyActiveDrivers && !activeDriverKeys.has(JSON.stringify([item.regionId ?? null, item.driver]))) return false;
     const reading = drivers.find(record => record.regionId === item.regionId && record.name === item.driver)?.reading || "";
     const text = searchText(`${item.driver} ${reading} ${item.company}`);
     return keywords.every(keyword => text.includes(keyword));
@@ -194,6 +199,11 @@ export function DriverPayments({ month, onMonthChange, regionId, rows, manualIte
           value={driverSearch} disabled={busy} onChange={event => setDriverSearch(event.target.value)}
           className="w-full rounded-xl border border-slate-200 bg-slate-50 p-2.5 text-sm sm:w-72" />
       </div>
+      <label className="mb-3 inline-flex items-center gap-2 text-sm text-slate-700">
+        <input type="checkbox" checked={onlyActiveDrivers} disabled={busy}
+          onChange={event => setOnlyActiveDrivers(event.target.checked)} />
+        只显示在职司机
+      </label>
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6">
         <button type="button" disabled={busy} aria-pressed={!selectedDriver} onClick={() => selectDriver("")}
           className={`min-h-20 rounded-xl border p-3 text-left disabled:opacity-50 ${!selectedDriver ? "border-blue-600 bg-blue-50 text-blue-800" : "border-slate-200 text-slate-700 hover:bg-slate-50"}`}>

@@ -29,6 +29,7 @@ function load(relative, mocks = {}, globals = {}) {
 const payments = load("lib\\driver-payment.ts");
 const month = "2026-11";
 const driver = { id: "driver", regionId: "tokyo", name: "Synthetic Driver", phone: "000",
+  employmentStatus: "在職",
   companyName: "Synthetic Company",
   bankName: "Synthetic Bank", bankBranch: "Branch", bankAccountType: "普通",
   bankAccountNumber: "0012345", bankAccountHolder: "TEST HOLDER" };
@@ -325,9 +326,11 @@ test("payment driver cards hide zero-only drivers and support live fuzzy name, r
   const h = uiHarness();
   h.props.drivers = [driver, { ...driver, id: "inactive", name: "No wages" },
     { ...driver, id: "zero", name: "Zero" }, { ...driver, id: "advance", name: "立替のみ", reading: "TATEKAE" },
-    { ...driver, id: "manual", name: "Adjustment only" }];
+    { ...driver, id: "manual", name: "Adjustment only" },
+    { ...driver, id: "departed", name: "Departed driver", employmentStatus: "離職" }];
   h.props.rows.push({ ...row, driver: "Zero", totalWage: 0, percentageWage: 0, fixedWage: 0, overtimeFee: 0, bonusWage: 0, driverAdvances: 0 },
-    { ...row, driver: "立替のみ", totalWage: 0, percentageWage: 0, fixedWage: 0, overtimeFee: 0, bonusWage: 0, driverAdvances: 100 });
+    { ...row, driver: "立替のみ", totalWage: 0, percentageWage: 0, fixedWage: 0, overtimeFee: 0, bonusWage: 0, driverAdvances: 100 },
+    { ...row, driver: "Departed driver" });
   h.props.manualItems.push({ ...manual, id: "manual-only", driver: "Adjustment only", amount: -200 });
   assert.equal(h.label("支払運転士選択"), undefined);
   h.label("筛选司机").props.onClick();
@@ -339,6 +342,14 @@ test("payment driver cards hide zero-only drivers and support live fuzzy name, r
     const text = walk(h.label(`支払運転士：${name}`)).filter(node => node.type === "span").map(node => node.props.children);
     assert.deepEqual(text, [name]);
   }
+  const activeFilter = () => walk(h.label("支払運転士選択"))
+    .find(node => node.type === "input" && node.props.type === "checkbox");
+  assert.equal(activeFilter().props.checked, true);
+  assert.equal(h.label("支払運転士：Departed driver"), undefined);
+  activeFilter().props.onChange({ target: { checked: false } });
+  assert.ok(h.label("支払運転士：Departed driver"));
+  activeFilter().props.onChange({ target: { checked: true } });
+  assert.equal(h.label("支払運転士：Departed driver"), undefined);
   assert.equal(h.label("支払運転士：No wages"), undefined);
   assert.equal(h.label("支払運転士：Zero"), undefined);
   assert.ok(h.label("支払運転士：立替のみ"));
