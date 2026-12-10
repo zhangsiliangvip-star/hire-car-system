@@ -15,6 +15,17 @@ export type Database = {
   public: {
     Tables: {
       audit_logs: Table<AuditLog>;
+      business_recovery_snapshots: Table<{
+        recovery_id: string;
+        root_table: string;
+        root_record_id: string;
+        payload: Json;
+        receipt_paths: Json;
+        expires_at: string;
+        restored_at: string | null;
+        created_at: string;
+        transaction_id: number;
+      }>;
       regions: Table<{
         id: string;
         name: string;
@@ -170,6 +181,12 @@ export type Database = {
     Views: Record<string, never>;
     Functions: {
       save_orders_if_unchanged: { Args: { entries: Json }; Returns: Json };
+      active_business_receipt_paths: {
+        Args: Record<string, never>;
+        Returns: { bucket: string; path: string }[];
+      };
+      business_recovery_ready: { Args: Record<string, never>; Returns: boolean };
+      restore_business_record: { Args: { p_audit_log_id: string }; Returns: Json };
       staff_operation_reports: { Args: { target_month: string; target_region: string | null }; Returns: Json };
       staff_operation_report_command: { Args: { command: Json }; Returns: Json };
       admin_driver_logins: { Args: Record<string, never>; Returns: Json };

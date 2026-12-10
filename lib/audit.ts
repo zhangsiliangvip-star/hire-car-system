@@ -34,9 +34,12 @@ export type AuditLog = {
   table_name: AuditTable;
   record_id: string;
   record_label: string;
-  action: "INSERT" | "UPDATE" | "DELETE";
+  action: "INSERT" | "UPDATE" | "DELETE" | "RESTORE";
   before_data: Record<string, AuditValue> | null;
   after_data: Record<string, AuditValue> | null;
+  recovery_id: string | null;
+  recovery_expires_at: string | null;
+  restored_from_log_id: string | null;
 };
 
 export function toLastOperation(value: unknown): LastOperation | null {
