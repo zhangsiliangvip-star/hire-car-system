@@ -267,6 +267,27 @@ test("review forwards strict decision and version, requires reason on rejection"
   }
   assert.equal((await handler({ admin: true, error: { code: "40001" } }).POST(request(decision))).status, 409);
 });
+test("selected review accepts unique advance items only and verifies both returned claims", async () => {
+  const second = id.replace(/1$/, "2");
+  const decision = { assignmentId: id, claimId: id, category: "company", expectedVersion: 1,
+    decision: "approved", note: "", expenseIds: [id] };
+  const approved = { ...claim, claimId: id, version: 2, status: "approved" };
+  const pending = { ...claim, claimId: second, version: 2, expenses: [{ ...expense, id: second }] };
+  const valid = handler({ admin: true, result: { claim: approved, pendingClaim: pending } });
+  assert.equal((await valid.POST(request(decision, undefined, undefined, true))).status, 200);
+  assert.equal(valid.calls[0].name, "review_driver_advance_items");
+  assert.deepEqual(JSON.parse(JSON.stringify(valid.calls[0].args.selected_expenses)), [id]);
+  for (const patch of [{ expenseIds: [] }, { expenseIds: [id, id] },
+    { decision: "rejected", note: "reason" }, { category: "overtime" }]) {
+    const invalid = handler({ admin: true });
+    assert.equal((await invalid.POST(request({ ...decision, ...patch }, undefined, undefined, true))).status, 400);
+    assert.equal(invalid.calls.length, 0);
+  }
+  for (const result of [{ claim: { ...approved, expenses: [] }, pendingClaim: pending },
+    { claim: approved, pendingClaim: { ...pending, expenses: [expense] } },
+    { claim: approved, pendingClaim: { ...pending, status: "approved" } }])
+    assert.equal((await handler({ admin: true, result }).POST(request(decision, undefined, undefined, true))).status, 503);
+});
 function renderFinance({ status = null, withEffects = false, fetch: fetchMock, view = "claims", confirm = () => true, today = "2026-10-27",
   logger = { error() {}, warn() {} },
   refresh = () => Response.json(data) } = {}) {

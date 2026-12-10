@@ -53,8 +53,11 @@ export const financeReviewSchema = z.object({
   claimId: z.uuid().optional(),
   category: financeCategorySchema,
   decision: z.enum(["approved", "rejected"]), note: z.string().trim().max(500),
+  expenseIds: z.array(z.uuid()).min(1).max(50).optional(),
 }).strict().refine(value => (value.decision !== "rejected" || value.note.length > 0) &&
-  (value.category === "overtime" || value.claimId !== undefined));
+  (value.category === "overtime" || value.claimId !== undefined) &&
+  (!value.expenseIds || (value.decision === "approved" && value.category !== "overtime" &&
+    new Set(value.expenseIds).size === value.expenseIds.length)));
 export type Expense = z.infer<typeof expenseSchema>;
 export type FinanceData = z.infer<typeof financeDataSchema>;
 export function expenseTotals(expenses: Expense[]) {

@@ -162,6 +162,45 @@ test("pending review list includes live and historical advances for the service 
   await assert.rejects(list("2026-10"), /Administrator required/);
 });
 
+test("partial advance approval books only selected items and leaves a versioned pending claim", async t => {
+  const { db, scalar, advance, day } = await fixture(t, { reviewWorkflow: true });
+  await db.exec("alter table public.driver_finance_claims add column legacy_unverified boolean not null default false");
+  await db.exec(read("20270116000000_partial_advance_review"));
+  const claim = await advance();
+  const secondId = ids[8];
+  const firstReceipt = `${driver}/${assignment}/company/${expenseId}.jpg`;
+  const secondReceipt = `${driver}/${assignment}/company/${secondId}.jpg`;
+  const secondItem = { id: secondId, type: "company", detail: "Toll", amount: 700, receipts: [secondReceipt] };
+  await db.query("update public.driver_finance_claims set expenses=jsonb_set(expenses,'{0,receipts}',$3::jsonb) || $2::jsonb where claim_id=$1",
+    [claim.claimId, JSON.stringify([secondItem]), JSON.stringify([firstReceipt])]);
+  const approve = (version, claimId, items) => scalar(
+    "select public.review_driver_advance_items($1,'company',$2,'',$3,$4::uuid[]) as value",
+    [assignment, version, claimId, items]);
+  await assert.rejects(approve(claim.version, claim.claimId, [expenseId, expenseId]), /Invalid selection/);
+  await assert.rejects(approve(claim.version, claim.claimId, [ids[9]]), /Expenses changed/);
+  assert.equal((await day()).driverAdvanceCompanyReport, 100);
+  await db.query("update public.orders set finance_by_date=jsonb_set(finance_by_date, $2, '101'::jsonb) where id=$1",
+    [order, [date, "driverAdvanceCompanyReport"]]);
+  await assert.rejects(approve(claim.version, claim.claimId, [expenseId]), /finance\/driver changed/);
+  assert.equal(await scalar("select jsonb_array_length(expenses) as value from public.driver_finance_claims where claim_id=$1", [claim.claimId]), 2);
+  await db.query("update public.orders set finance_by_date=jsonb_set(finance_by_date, $2, '100'::jsonb) where id=$1",
+    [order, [date, "driverAdvanceCompanyReport"]]);
+  const result = await approve(claim.version, claim.claimId, [expenseId]);
+  assert.equal(result.claim.status, "approved");
+  assert.deepEqual(result.claim.expenses.map(item => item.id), [expenseId]);
+  assert.deepEqual(result.claim.expenses[0].receipts, [firstReceipt]);
+  assert.equal(result.pendingClaim.status, "pending");
+  assert.deepEqual(result.pendingClaim.expenses, [secondItem]);
+  assert.equal(result.pendingClaim.version, claim.version + 1);
+  assert.equal((await day()).driverAdvanceCompanyReport, 1600);
+  await assert.rejects(approve(claim.version, claim.claimId, [expenseId]), /Pending claim changed/);
+  const last = await approve(result.pendingClaim.version, result.pendingClaim.claimId, [secondId]);
+  assert.equal(last.pendingClaim, null);
+  assert.equal((await day()).driverAdvanceCompanyReport, 2300);
+  await db.exec("create or replace function public.is_admin() returns boolean language sql as $$select false$$");
+  await assert.rejects(approve(claim.version, claim.claimId, [expenseId]), /Admin required/);
+});
+
 test("advance history preserves exact before/after snapshots and marks ambiguous legacy records", async t => {
   const { db, scalar, advance } = await fixture(t, { reviewWorkflow: true });
   await db.exec(`alter table public.driver_finance_events add column id uuid default gen_random_uuid(),

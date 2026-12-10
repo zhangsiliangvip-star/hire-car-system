@@ -149,9 +149,14 @@ function controller({ mode = "ok", blocked = false } = {}) {
         Response.json({ enabled: true, rows });
       const body = JSON.parse(options.body); calls.push({ url, body });
       if (body.action === "pending-switch") return Response.json({ switched: true });
-      const row = body.fuelId ? rows[2] : rows.find(item => item.kind === "finance" &&
+      const row = body.fuelId ? rows[2] : states[0].rows.find(item => item.kind === "finance" &&
         item.claim.assignmentId === body.assignmentId && item.claim.category === body.category);
       const claim = { ...row.claim, status: body.decision, version: mode === "mismatch" ? 99 : row.claim.version + 1 };
+      if (body.expenseIds) {
+        const remaining = row.claim.expenses.filter(item => !body.expenseIds.includes(item.id));
+        return Response.json({ claim: { ...claim, expenses: row.claim.expenses.filter(item => body.expenseIds.includes(item.id)) },
+          pendingClaim: remaining.length ? { ...row.claim, claimId: second, version: row.claim.version + 1, expenses: remaining } : null });
+      }
       const response = mode === "conflict" ? Response.json({ error: "状態已变化，請刷新。" }, { status: 409 }) :
         Response.json(row.kind === "fuel" ? { fuelClaim: claim } : { claim });
       if (mode === "late") return new Promise(done => { resolve = () => done(response); });
@@ -217,11 +222,26 @@ test("approvals use exact claim versions and refresh totals for advances, overti
     else assert.equal(c.calls[0].body.category, row.claim.category);
   }
 });
-test("review conflicts and malformed success preserve pending rows; refresh failure never offers duplicate approval", async () => {
+test("selected approval preserves only the unselected pending details", async () => {
+  const c = controller();
+  const third = id.replace(/1$/, "3");
+  c.states[0].rows[0].claim.claimId = third;
+  c.states[0].rows[0].claim.expenses.push({ id: second, type: "company", detail: "Toll", amount: 500, receipts: [] });
+  c.render();
+  const row = c.props.rows[0];
+  await c.props.review(row, "approved", "", [id]);
+  assert.deepEqual(c.calls[0].body.expenseIds, [id]);
+  assert.equal(c.approved, 1);
+  const remaining = c.states[0].rows.find(item => item.kind === "finance" && item.claim.claimId === second);
+  assert.deepEqual(remaining.claim.expenses.map(item => item.id), [second]);
+  assert.equal(remaining.claim.version, 2);
+});
+test("review conflicts preserve pending rows; uncertain success and refresh failure warn against duplicate approval", async () => {
   for (const mode of ["conflict", "mismatch", "refresh-failed"]) {
     const c = controller({ mode });
     await c.props.review(rows[0], "approved", "");
-    assert.equal(c.states[0].rows.length, mode === "refresh-failed" ? 3 : 4);
+    if (mode === "mismatch") assert.equal(c.states[0], null);
+    else assert.equal(c.states[0].rows.length, mode === "refresh-failed" ? 3 : 4);
     assert.match(c.states[1], mode === "refresh-failed" ? /已批准入账.*勿重复批准/ : /刷新/);
     assert.equal(c.states[4], false);
   }
@@ -270,8 +290,11 @@ test("drawer shows dates, drivers, details, amounts, overtime and compact photos
   for (const text of ["訂単财务审核", "2026-10-25", "2026-10-26", "Test driver", "Parking", "1,000 JPY", "2,000 JPY",
     "1.5 小時", "批准入账", "驳回移除", "保留記録", "Review error"]) assert.ok(html.includes(text), text);
   assert.doesNotMatch(html, /Other driver|Other order/);
-  assert.equal((html.match(/>批准入账<\/button>/g) ?? []).length, 3);
-  assert.equal((html.match(/>驳回移除<\/button>/g) ?? []).length, 3);
+  assert.equal((html.match(/>批准入账<\/button>/g) ?? []).length, 2);
+  assert.equal((html.match(/>驳回移除<\/button>/g) ?? []).length, 2);
+  assert.match(html, /批准所选入账/);
+  assert.match(html, /驳回整份申報/);
+  assert.match(html, /type="checkbox"[^>]*aria-label="选择Parking"/);
   if (process.env.ORDER_REVIEW_LAYOUT_FILE) {
     const css = readFileSync(new URL("../app/globals.css", import.meta.url), "utf8").replace('@import "tailwindcss";', "");
     writeFileSync(process.env.ORDER_REVIEW_LAYOUT_FILE,
