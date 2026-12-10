@@ -73,39 +73,55 @@ function PendingPhotos({ row }: { row: OrderReviewRow }) {
   </div>;
 }
 
-function PendingExpenseEditor({ item, disabled, save, move }: {
-  item: Expense; disabled: boolean; save: (detail: string, amount: number) => Promise<void>; move: () => Promise<void>;
+function PendingExpenseEditor({ item, disabled, checked, select, save, move }: {
+  item: Expense; disabled: boolean; checked: boolean; select: (checked: boolean) => void;
+  save: (detail: string, amount: number) => Promise<void>; move: () => Promise<void>;
 }) {
   const [editing, setEditing] = useState(false);
   const [detail, setDetail] = useState(item.detail);
   const [amount, setAmount] = useState(String(item.amount));
-  if (!editing) return <div className="mt-1 flex justify-between gap-3 text-sm">
-    <span className="min-w-0 break-words">{item.detail}</span>
-    <span className="shrink-0">{item.amount.toLocaleString("ja-JP")} JPY</span>
-    <button type="button" className="text-blue-700" disabled={disabled} onClick={() => setEditing(true)}>修改</button>
-    <button type="button" className="text-blue-700" disabled={disabled}
-      onClick={() => void move()}>转为{item.type === "company" ? "旅报" : "社报"}</button>
-  </div>;
-  return <div className="mt-2 flex flex-wrap items-end gap-2 text-sm">
-    <label>明細<input className="ml-1 rounded border p-1" maxLength={200} disabled={disabled}
-      value={detail} onChange={event => setDetail(event.target.value)} /></label>
-    <label>金額<input className="ml-1 w-32 rounded border p-1" type="number" min="1" step="1"
-      max="99999999999999" disabled={disabled} value={amount} onChange={event => setAmount(event.target.value)} /></label>
-    <button type="button" disabled={disabled} className="text-blue-700"
-      onClick={() => void save(detail, Number(amount))}>保存修改</button>
-    <button type="button" disabled={disabled} onClick={() => { setDetail(item.detail); setAmount(String(item.amount)); setEditing(false); }}>取消</button>
-  </div>;
+  return <tr className="border-t border-slate-200 even:bg-slate-50">
+    <td className="px-3 py-2 align-top">
+      <input type="checkbox" aria-label={`选择${item.detail}`} checked={checked} disabled={disabled || editing}
+        onChange={event => select(event.target.checked)} />
+    </td>
+    <td className="px-3 py-2 align-top break-words">
+      {editing ? <input aria-label="明細" className="w-full min-w-32 rounded border bg-white p-1" maxLength={200}
+        disabled={disabled} value={detail} onChange={event => setDetail(event.target.value)} /> : item.detail}
+    </td>
+    <td className="whitespace-nowrap px-3 py-2 text-right align-top tabular-nums">
+      {editing ? <input aria-label="金額" className="w-32 rounded border bg-white p-1" type="number" min="1" step="1"
+        max="99999999999999" disabled={disabled} value={amount} onChange={event => setAmount(event.target.value)} /> :
+        `${item.amount.toLocaleString("ja-JP")} JPY`}
+    </td>
+    <td className="whitespace-nowrap px-3 py-2 text-right align-top">
+      {editing ? <>
+        <button type="button" disabled={disabled} className="text-blue-700"
+          onClick={() => void save(detail, Number(amount))}>保存修改</button>
+        <button type="button" disabled={disabled} className="ml-3" onClick={() => {
+          setDetail(item.detail); setAmount(String(item.amount)); setEditing(false);
+        }}>取消</button>
+      </> : <>
+        <button type="button" className="text-blue-700" disabled={disabled} onClick={() => {
+          select(false); setEditing(true);
+        }}>修改</button>
+        <button type="button" className="ml-3 text-blue-700" disabled={disabled}
+          onClick={() => void move()}>转为{item.type === "company" ? "旅报" : "社报"}</button>
+      </>}
+    </td>
+  </tr>;
 }
 
 function ReviewDialog({ rows, name, busy, blocked, error, notice, close, review, edit, move }: {
   rows: OrderReviewRow[]; name: string; busy: boolean; blocked: boolean; close: () => void;
   error: string; notice: string;
-  review: (row: OrderReviewRow, decision: "approved" | "rejected", note: string) => Promise<void>;
+  review: (row: OrderReviewRow, decision: "approved" | "rejected", note: string, expenseIds?: string[]) => Promise<void>;
   edit: (row: OrderReviewRow, item: Expense, detail: string, amount: number) => Promise<void>;
   move: (row: OrderReviewRow, item: Expense) => Promise<void>;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [notes, setNotes] = useState<Record<string, string>>({});
+  const [selections, setSelections] = useState<Record<string, string[]>>({});
   useEffect(() => {
     const element = dialog.current;
     element?.showModal();
@@ -132,17 +148,37 @@ function ReviewDialog({ rows, name, busy, blocked, error, notice, close, review,
       {!rows.length && <p className="py-4 text-sm text-gray-500">本訂単本月没有待审核申報。</p>}
       <div className="space-y-3">{rows.map(row => {
         const key = orderReviewKey(row);
+        const selectionKey = `${key}-${row.claim.version}`;
+        const selected = selections[selectionKey] ?? [];
+        const advance = row.kind === "finance" && row.claim.category !== "overtime";
+        const selectedAmount = row.kind === "finance" ?
+          row.claim.expenses.filter(item => selected.includes(item.id)).reduce((sum, item) => sum + item.amount, 0) : 0;
         const amount = row.kind === "fuel" ? row.claim.amount :
           row.claim.category === "overtime" ? null : row.claim.expenses.reduce((total, item) => total + item.amount, 0);
-        return <section key={key} className="rounded border p-3" aria-label={`${row.date} ${label(row)}待审核`}>
+        return <section key={key} className={`rounded border p-3 ${row.kind === "finance" && row.claim.category === "trip" ? "border-amber-300 bg-amber-50" : "border-slate-300 bg-white"}`}
+          aria-label={`${row.date} ${label(row)}待审核`}>
           <div className="flex flex-wrap justify-between gap-2 text-sm font-semibold">
             <h3 className="min-w-0 break-words">{row.date} · {row.driverName} · {label(row)}
               {row.kind === "finance" && (row.claim.displayHistorical ?? row.claim.historical) ? " · 歴史訂単" : ""}</h3>
             <span>{amount === null && row.kind === "finance" ? `${row.claim.overtimeHours} 小時` : `${amount?.toLocaleString("ja-JP")} JPY`}</span>
           </div>
-          {row.kind === "finance" && row.claim.expenses.map(item =>
-            <PendingExpenseEditor key={`${item.id}-${row.claim.version}`} item={item} disabled={busy || blocked}
-              save={(detail, amount) => edit(row, item, detail, amount)} move={() => move(row, item)} />)}
+          {advance && row.kind === "finance" && <>
+            <div className="mt-2 overflow-x-auto rounded border border-slate-200 bg-white">
+              <table className="w-full min-w-[36rem] table-fixed text-sm">
+                <thead className="bg-slate-100 text-left text-xs text-slate-600"><tr>
+                  <th className="w-12 px-3 py-2">选择</th><th className="px-3 py-2">项目</th>
+                  <th className="w-40 px-3 py-2 text-right">金额</th><th className="w-44 px-3 py-2 text-right">操作</th>
+                </tr></thead>
+                <tbody>{row.claim.expenses.map(item =>
+                  <PendingExpenseEditor key={`${item.id}-${row.claim.version}`} item={item} disabled={busy || blocked}
+                    checked={selected.includes(item.id)} select={checked => setSelections(current => ({
+                      ...current, [selectionKey]: checked ? [...(current[selectionKey] ?? []), item.id] :
+                        (current[selectionKey] ?? []).filter(id => id !== item.id),
+                    }))} save={(detail, amount) => edit(row, item, detail, amount)} move={() => move(row, item)} />)}</tbody>
+              </table>
+            </div>
+            <p className="mt-2 text-xs text-slate-600">已选 {selected.length} 项 · {selectedAmount.toLocaleString("ja-JP")} JPY；未选明细继续待审核。</p>
+          </>}
           {row.kind === "finance" && row.claim.category === "overtime" &&
             <p className="mt-1 text-xs text-gray-600">批准后替换该日超時小時数，按后台单价重算金額。</p>}
           {row.kind === "fuel" && <p className="mt-1 text-xs text-gray-600">批准后追加到该訂単当天燃油費，不计運転士立替或应発工資。</p>}
@@ -153,10 +189,11 @@ function ReviewDialog({ rows, name, busy, blocked, error, notice, close, review,
               onChange={event => setNotes(current => ({ ...current, [key]: event.target.value }))} />
           </label>
           <div className="mt-2 flex gap-2">
-            <button type="button" disabled={busy || blocked} className="rounded bg-emerald-700 px-3 py-2 text-sm text-white disabled:opacity-50"
-              onClick={() => void review(row, "approved", notes[key] ?? "")}>批准入账</button>
+            <button type="button" disabled={busy || blocked || (advance && !selected.length)} className="rounded bg-emerald-700 px-3 py-2 text-sm text-white disabled:opacity-50"
+              onClick={() => void review(row, "approved", notes[key] ?? "", advance ? selected : undefined)}>
+              {advance ? "批准所选入账" : "批准入账"}</button>
             <button type="button" disabled={busy || blocked} className="rounded border border-red-300 px-3 py-2 text-sm text-red-700 disabled:opacity-50"
-              onClick={() => void review(row, "rejected", notes[key] ?? "")}>驳回移除</button>
+              onClick={() => void review(row, "rejected", notes[key] ?? "")}>{advance ? "驳回整份申報" : "驳回移除"}</button>
           </div>
         </section>;
       })}</div>
@@ -213,22 +250,29 @@ export function OrderFinanceReviewProvider({ month, enabled, blocked, onApproved
       subscription.subscription.unsubscribe(); document.removeEventListener("visibilitychange", visibility);
     };
   }, [month, enabled, revision]);
-  async function review(row: OrderReviewRow, decision: "approved" | "rejected", note: string) {
+  async function review(row: OrderReviewRow, decision: "approved" | "rejected", note: string, expenseIds?: string[]) {
     if (lock.current || blocked) return;
     if (decision === "rejected" && !note.trim()) { setError("驳回時請填写原因，便于運転士重新申報。"); return; }
-    if (!window.confirm(decision === "approved" ? `确认${row.date}的${label(row)}入账？請核对是否已手工录入相同数据。` :
-      "确认驳回并从待审核区移除？不计入金額，保留审核記録，運転士可重新申報。")) return;
+    if (expenseIds && (row.kind !== "finance" || decision !== "approved" || !expenseIds.length ||
+      expenseIds.some(id => !row.claim.expenses.some(item => item.id === id)))) {
+      setError("所选明细已变化，請刷新后重试。"); return;
+    }
+    if (!window.confirm(decision === "approved" ?
+      `确认${row.date}的${label(row)}${expenseIds ? `所选 ${expenseIds.length} 项` : ""}入账？請核对是否已手工录入相同数据。` :
+      "确认驳回整份申報的全部待审核明细（与勾选无关）？不计入金額，保留审核記録，運転士可重新申報。")) return;
     const current = generation.current;
     const controller = new AbortController();
     writeController.current = controller;
     lock.current = true; setBusy(true); setError(""); setNotice("");
+    let resultUncertain = true;
     try {
       const body = row.kind === "fuel" ? { fuelId: row.claim.id, expectedVersion: row.claim.version, decision, note } :
         { assignmentId: row.claim.assignmentId, claimId: row.claim.claimId,
-          category: row.claim.category, expectedVersion: row.claim.version, decision, note };
+          category: row.claim.category, expectedVersion: row.claim.version, decision, note, expenseIds };
       const response = await fetch("/api/driver-finance-review", {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: controller.signal,
       });
+      resultUncertain = response.ok || response.status >= 500;
       const result = await response.json();
       if (current !== generation.current) return;
       if (!response.ok) throw new Error(result.error || "审核未获确认，請刷新核对后再操作。");
@@ -238,7 +282,23 @@ export function OrderFinanceReviewProvider({ month, enabled, blocked, onApproved
         (row.kind === "fuel" ? !("id" in saved) || saved.id !== row.claim.id :
           !("category" in saved) || saved.category !== row.claim.category ||
           ("claimId" in saved && saved.claimId !== row.claim.claimId))) throw new Error("审核返回结果不匹配，請刷新核对。");
-      setData(previous => previous ? { ...previous, rows: previous.rows.filter(item => orderReviewKey(item) !== orderReviewKey(row)) } : previous);
+      let pending: OrderReviewRow | null = null;
+      if (expenseIds && row.kind === "finance") {
+        const remaining = row.claim.expenses.filter(item => !expenseIds.includes(item.id));
+        if (!("expenses" in saved) || JSON.stringify(saved.expenses) !==
+          JSON.stringify(row.claim.expenses.filter(item => expenseIds.includes(item.id))))
+          throw new Error("批准明细不匹配。");
+        if (remaining.length) {
+          const claim = financeClaimSchema.parse(result.pendingClaim);
+          if (claim.status !== "pending" || claim.assignmentId !== row.claim.assignmentId ||
+            claim.category !== row.claim.category || claim.version !== row.claim.version + 1 ||
+            !claim.claimId || claim.claimId === row.claim.claimId || JSON.stringify(claim.expenses) !== JSON.stringify(remaining))
+            throw new Error("剩余明细不匹配。");
+          pending = { ...row, claim: { ...claim, status: "pending" } };
+        } else if (result.pendingClaim !== null) throw new Error("剩余明细不匹配。");
+      }
+      setData(previous => previous ? { ...previous, rows: previous.rows.flatMap(item =>
+        orderReviewKey(item) === orderReviewKey(row) ? (pending ? [pending] : []) : [item]) } : previous);
       setNotice(decision === "approved" ? "已批准入账。" : "已驳回并移出待审核区，未计入金額；記録保留，運転士可重新申報。");
       if (decision === "approved") {
         try { await onApproved(controller.signal); }
@@ -251,7 +311,9 @@ export function OrderFinanceReviewProvider({ month, enabled, blocked, onApproved
     } catch (cause) {
       if (current !== generation.current) return;
       console.error("Order finance review failed.", cause instanceof Error ? cause.name : "UnknownError");
-      setError(cause instanceof Error ? cause.message : "审核未获确认，請刷新核对。");
+      if (resultUncertain) setData(null);
+      setError(resultUncertain ? "审核结果未获确认，請刷新核对入账及待审核明细，勿重复批准。" :
+        cause instanceof Error ? cause.message : "审核未获确认，請刷新核对。");
     } finally {
       if (current === generation.current) { lock.current = false; setBusy(false); }
     }

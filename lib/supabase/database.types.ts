@@ -236,6 +236,7 @@ export type Database = {
       review_driver_daily_fuel: { Args: { target_fuel: string; expected_version: number; decision: string; note: string }; Returns: Json };
       review_driver_finance: { Args: { target_assignment: string; target_category: string; expected_version: number; decision: string; note: string }; Returns: Json };
       review_driver_advance: { Args: { target_assignment: string; target_category: string; expected_version: number; decision: string; note: string; target_claim: string }; Returns: Json };
+      review_driver_advance_items: { Args: { target_assignment: string; target_category: string; expected_version: number; note: string; target_claim: string; selected_expenses: string[] }; Returns: Json };
       allocate_invoice_number: {
         Args: { p_order_id: string; p_company_id: string };
         Returns: string;
