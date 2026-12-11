@@ -6,6 +6,7 @@ import { filterDriversByEmploymentStatus } from "@/lib/driver-selection";
 import { buildDriverPaymentInvoiceHtml, createDriverPaymentInvoice, summarizeDriverPayments,
   type DriverPaymentRow, type DriverPaymentSummary } from "@/lib/driver-payment";
 import { downloadDriverPaymentInvoices } from "@/lib/driver-payment-download";
+import { downloadDriverPaymentExcel } from "@/lib/driver-payment-excel";
 import { getJapanDate, splitVehicleOwner } from "@/lib/vehicle-compliance";
 
 type Props = {
@@ -36,6 +37,7 @@ export function DriverPayments({ month, onMonthChange, regionId, rows, manualIte
   const [driverSearch, setDriverSearch] = useState("");
   const [onlyActiveDrivers, setOnlyActiveDrivers] = useState(true);
   const [showDriverPicker, setShowDriverPicker] = useState(false);
+  const [selection, setSelection] = useState<{ scope: string; excluded: Set<string> }>({ scope: "", excluded: new Set() });
   const driverPickerRef = useRef<HTMLElement>(null);
   const lock = useRef(false);
   useEffect(() => {
@@ -45,6 +47,7 @@ export function DriverPayments({ month, onMonthChange, regionId, rows, manualIte
     return () => { if (previous instanceof HTMLElement) previous.focus(); };
   }, [showDriverPicker]);
   function selectDriver(name: string) {
+    excludeHidden(company, name);
     setDriver(name); setDriverSearch(""); setShowDriverPicker(false);
   }
   const companyOptions = [...new Set([...companies.map(item => item.name), ...drivers.map(item => item.companyName?.trim())])].filter(Boolean).sort();
@@ -75,6 +78,27 @@ export function DriverPayments({ month, onMonthChange, regionId, rows, manualIte
   });
   const driverOptions = [...new Set(matched.map(item => item.driver))].sort((a, b) => a.localeCompare(b, "ja"));
   const visible = scoped.filter(item => !selectedDriver || item.driver === selectedDriver);
+  const selectionScope = JSON.stringify([month, regionId]);
+  if (selection.scope !== selectionScope) {
+    setSelection({ scope: selectionScope, excluded: new Set() });
+  }
+  const excluded = selection.scope === selectionScope ? selection.excluded : new Set<string>();
+  const selected = visible.filter(item => !excluded.has(item.key));
+  function excludeHidden(nextCompany: string, nextDriver: string) {
+    const next = new Set(excluded);
+    for (const item of payable) {
+      if ((nextCompany && item.company !== nextCompany) || (nextDriver && item.driver !== nextDriver)) next.add(item.key);
+    }
+    setSelection({ scope: selectionScope, excluded: next });
+  }
+  function selectVisible(checked: boolean) {
+    const next = new Set(excluded);
+    for (const item of visible) {
+      if (checked) next.delete(item.key);
+      else next.add(item.key);
+    }
+    setSelection({ scope: selectionScope, excluded: next });
+  }
   const wageDetail = summaries.find(item => item.key === wageDetailKey);
   const editorItems = editing ? manualItems.filter(item => item.month === month &&
     item.regionId === editing.regionId && item.driver === editing.driver) : [];
@@ -129,6 +153,22 @@ export function DriverPayments({ month, onMonthChange, regionId, rows, manualIte
       setError(cause instanceof Error ? cause.message : "請求書下载失败，請重试。");
     } finally { lock.current = false; setBusy(false); setProgress(""); }
   }
+  async function downloadExcel() {
+    if (lock.current) return;
+    setError(""); setNotice("");
+    if (dataLoading || dataError || pendingSave || summaryError) {
+      setError(dataError || summaryError || "数据尚未确认保存或仍在读取，請稍后再导出。"); return;
+    }
+    if (!selected.length) { setError("請先勾选需要导出的支付记录。"); return; }
+    lock.current = true; setBusy(true);
+    try {
+      await downloadDriverPaymentExcel(month, selected);
+      setNotice(`已导出${selected.length}条支付记录。`);
+    } catch (cause) {
+      console.error("Driver payment Excel download failed.", cause);
+      setError(cause instanceof Error ? cause.message : "Excel导出失败，請重试。");
+    } finally { lock.current = false; setBusy(false); }
+  }
   let previewHtml = "", previewError = "";
   if (preview) {
     try { previewHtml = buildDriverPaymentInvoiceHtml(createDriverPaymentInvoice(preview, month, drivers, companies, issuedDate)); }
@@ -141,9 +181,12 @@ export function DriverPayments({ month, onMonthChange, regionId, rows, manualIte
       <div className="flex flex-wrap gap-2">
         <button type="button" disabled={busy || !canEdit} onClick={() => openEditor()}
           className="rounded border border-blue-200 bg-white px-3 py-2 text-sm text-blue-700 disabled:opacity-50">＋ 手動项目</button>
-        <button type="button" disabled={busy || pendingSave || Boolean(summaryError) || dataLoading || Boolean(dataError)} onClick={() => void download(visible, true)}
+        <button type="button" disabled={busy || pendingSave || Boolean(summaryError) || dataLoading || Boolean(dataError) || !selected.length} onClick={() => void download(selected, true)}
           className="table-action-button table-action-button--export disabled:opacity-50">
           {busy ? `处理中… ${progress}` : "批量下载請求書（选择文件夹）"}</button>
+        <button type="button" disabled={busy || pendingSave || Boolean(summaryError) || dataLoading || Boolean(dataError) || !selected.length}
+          onClick={() => void downloadExcel()} className="table-action-button table-action-button--export disabled:opacity-50">
+          导出Excel</button>
       </div>
       {dataLoading && <p role="status" className="mb-3 text-sm text-amber-800">正在读取已审核的无订单立替，暂不能生成請求書。</p>}
       {dataError && <p role="alert" className="mb-3 text-sm text-red-600">无订单立替统计读取失败：{dataError} 請刷新后核对，暂不能生成請求書。</p>}
@@ -163,7 +206,7 @@ export function DriverPayments({ month, onMonthChange, regionId, rows, manualIte
         })}
       </select></label>
       <label>所属会社<select aria-label="支払付款会社" value={company} disabled={busy}
-        onChange={event => { setCompany(event.target.value); setDriver(""); setPreview(null); }}
+        onChange={event => { excludeHidden(event.target.value, ""); setCompany(event.target.value); setDriver(""); setPreview(null); }}
         className="ml-2 rounded border p-2"><option value="">全部会社</option>
         {companyOptions.map(name => <option key={name}>{name}</option>)}</select></label>
       <label>発行日<input aria-label="請求書発行日" type="date" value={issuedDate} disabled={busy}
@@ -223,11 +266,21 @@ export function DriverPayments({ month, onMonthChange, regionId, rows, manualIte
     {pendingSave && <p role="status" className="mb-3 text-sm text-amber-800">数据尚未确认保存，请先完成保存；請求書下载暂不可用。</p>}
     <div className="list-panel overflow-x-auto border bg-white">
       <table className="management-table w-full min-w-[1250px] table-fixed text-center text-sm" data-table="driver-payments">
-        <colgroup><col style={{ width: "16%" }} />{Array.from({ length: 7 }, (_, index) =>
+        <colgroup><col style={{ width: "4%" }} /><col style={{ width: "16%" }} />{Array.from({ length: 7 }, (_, index) =>
           <col key={index} style={{ width: "10%" }} />)}<col style={{ width: "14%" }} /></colgroup>
-        <thead><tr>{["運転士姓名", "運転士立替", "超時工資", "奖励工資", "運転士比例工資", "運転士固定工資",
+        <thead><tr><th><input type="checkbox" aria-label="全选当前支付记录" disabled={busy || !visible.length}
+          checked={visible.length > 0 && selected.length === visible.length}
+          ref={element => { if (element) element.indeterminate = selected.length > 0 && selected.length < visible.length; }}
+          onChange={event => selectVisible(event.target.checked)} /></th>{["運転士姓名", "運転士立替", "超時工資", "奖励工資", "運転士比例工資", "運転士固定工資",
           "手動项目", "支付総額", "操作"].map(label => <th key={label} className="px-3 py-3 font-semibold">{label}</th>)}</tr></thead>
         <tbody>{visible.length ? visible.map(item => <tr key={item.key} className="border-t">
+          <td><input type="checkbox" aria-label={`选择${item.driver}的支付记录`} disabled={busy}
+            checked={!excluded.has(item.key)} onChange={event => {
+              const next = new Set(excluded);
+              if (event.target.checked) next.delete(item.key);
+              else next.add(item.key);
+              setSelection({ scope: selectionScope, excluded: next });
+            }} /></td>
           <td className="px-3 py-3 font-medium">{item.driver}
             <span className="mt-1 block text-xs text-slate-500">{splitVehicleOwner(item.company).company || "未设置会社"}</span>
             {splitVehicleOwner(item.company).office && <span className="mt-1 block text-xs text-slate-500">{splitVehicleOwner(item.company).office}</span>}
@@ -243,7 +296,7 @@ export function DriverPayments({ month, onMonthChange, regionId, rows, manualIte
             <button type="button" disabled={busy || pendingSave || dataLoading || Boolean(dataError)} onClick={() => void download([item], false)}
               className="table-action-button table-action-button--export">PDF</button>
           </div></td>
-        </tr>) : <tr><td colSpan={9} className="p-8 text-slate-500">{summaryError ? "无法汇总，請核对数据后重试。" : "本月暂无支付记录，可选择付款会社和運転士添加手動项目。"}</td></tr>}</tbody>
+        </tr>) : <tr><td colSpan={10} className="p-8 text-slate-500">{summaryError ? "无法汇总，請核对数据后重试。" : "本月暂无支付记录，可选择付款会社和運転士添加手動项目。"}</td></tr>}</tbody>
       </table>
     </div>
     <p className="mt-3 text-xs text-slate-500">手動项目与給料統計同步，正数追加、负数扣减。請求書不保存编号、开票歴史或付款状态；仅供业务委托报酬使用。</p>

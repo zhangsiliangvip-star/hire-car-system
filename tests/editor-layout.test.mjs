@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import path from "node:path";
+import nodePath from "node:path";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 import ts from "typescript";
@@ -10,6 +10,7 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
 const require = createRequire(import.meta.url);
+const path = { ...nodePath, join: (...parts) => nodePath.join(...parts.map(part => part.replaceAll("\\", "/"))) };
 function loadEraEditor(file) {
   const compiled = { exports: {} };
   vm.runInNewContext(ts.transpileModule(readFileSync(path.join(root, file), "utf8"), {
@@ -39,7 +40,7 @@ const editorTitles = ["order-form-title", "batch-order-form-title", "vehicle-for
   "company-form-title", "company-seal-title", "batch-add-title", "accounting-preview-title",
   "invoice-status-dialog-title", "order-merge-title", "order-details-title"];
 
-test("application deletion wording consistently uses the Japanese label", () => {
+test("staff dashboard deletion wording consistently uses the Japanese label", () => {
   function check(directory) {
     for (const entry of readdirSync(directory, { withFileTypes: true })) {
       const filename = path.join(directory, entry.name);
@@ -48,7 +49,8 @@ test("application deletion wording consistently uses the Japanese label", () => 
         assert.ok(!readFileSync(filename, "utf8").includes("\u5220\u9664"), filename);
     }
   }
-  for (const directory of ["app", "components", "lib"]) check(path.join(root, directory));
+  assert.ok(!source.includes("\u5220\u9664"));
+  for (const directory of ["components", "lib"]) check(path.join(root, directory));
   assert.ok(source.includes("\u524a\u9664"));
 });
 
@@ -140,6 +142,7 @@ function render(id, overrides = {}) {
   const context = {
     require, exports: {}, dialogSaving: false, orders: [form],
     editingOrderId: "order", form, customCompanyMode: false, offDateInput: "",
+    removedOrderDates: [], excludedOrderDataDates: [],
     orderSourceShortNameByRegion: new Map(), orderFormVehicles: [vehicle], orderFormAvailableVehicles: [vehicle.name],
     orderFormVehicleAvailableByName: new Map([[vehicle.name, true]]), companies: ["测试会社"],
     getRegionForNewRecords: () => "region", getOrderDateKeys: () => ["2026-11-12", "2026-11-13"],

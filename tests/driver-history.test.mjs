@@ -132,7 +132,7 @@ test("history SQL returns all own month records and denies other drivers and reg
   await assert.rejects(scalar("select public.driver_report_detail($1) as value", [id]), /Driver required/);
 });
 
-function historyHarness({ fail = "", delay = false } = {}) {
+function historyHarness({ fail = "", delay = false, calendarData = calendar, financeData = finance } = {}) {
   const states = [], effects = [], requests = [], pending = [];
   let cursor = 0;
   const document = { visibilityState: "visible", addEventListener() {}, removeEventListener() {} };
@@ -151,8 +151,8 @@ function historyHarness({ fail = "", delay = false } = {}) {
   }, { document, AbortController, location: { replace() {} }, fetch: (url, options) => {
     requests.push({ url, signal: options.signal });
     const emptyMonth = url.includes("month=2026-11");
-    const value = url.includes("/calendar?") ? emptyMonth ? { month: "2026-11", entries: [] } : calendar :
-      url.includes("/finance?") ? emptyMonth ? { trips: [], fuelClaims: [], wages: [], manualItems: [] } : finance :
+    const value = url.includes("/calendar?") ? emptyMonth ? { month: "2026-11", entries: [] } : calendarData :
+      url.includes("/finance?") ? emptyMonth ? { trips: [], fuelClaims: [], wages: [], manualItems: [] } : financeData :
         { reports: emptyMonth ? [] : [summary] };
     const response = Response.json(value, { status: url.includes(fail) && fail ? 503 : 200 });
     return delay ? new Promise(resolve => pending.push(() => resolve(response))) : Promise.resolve(response);
@@ -177,6 +177,32 @@ test("daily history is read-only and shows orders and finance without report row
   assert.doesNotMatch(html, /href="\/driver\/(?:finance|report)\?/);
   assert.match(html, /当日工资<\/span><strong>¥1,000<\/strong>/);
   assert.match(html, /aria-current="page"[^>]*>履歴/);
+  cleanup();
+});
+
+test("history displays each same-day order and its wage and advances separately", async () => {
+  const secondClaim = { ...claim, assignmentId: other, claimId: other,
+    status: "pending", expenses: [{ ...claim.expenses[0], amount: 800 }] };
+  const h = historyHarness({
+    calendarData: { month: "2026-10", entries: [calendar.entries[0],
+      { ...calendar.entries[0], orderId: other, orderName: "Second order" }] },
+    financeData: { ...finance, trips: [
+      { ...finance.trips[0], orderId: id },
+      { ...finance.trips[0], assignmentId: other, orderId: other, claims: [secondClaim] },
+    ], wages: [
+      { date: report.serviceDate, orderId: id, orderName: "History order", base: 10000, bonus: 0, overtime: 0, advances: 200 },
+      { date: report.serviceDate, orderId: other, orderName: "Second order", base: 11111, bonus: 0, overtime: 0, advances: 800 },
+      { date: report.serviceDate, base: 0, bonus: 0, overtime: 0, advances: 500 },
+    ] },
+  });
+  h.render(); const cleanup = h.effects[0]();
+  await new Promise(done => setImmediate(done));
+  const html = renderToStaticMarkup(h.render());
+  for (const text of ["History order", "Second order", "¥10,000", "¥11,111", "¥21,111",
+    "¥200", "¥800", "¥500", "已确认入账", "待后台确认", "无订单立替"]) {
+    assert.ok(html.includes(text), text);
+  }
+  assert.ok(h.requests.some(request => request.url.includes("orderDetails=1")));
   cleanup();
 });
 

@@ -5,6 +5,7 @@ import { PGlite } from "@electric-sql/pglite";
 
 const migration = readFileSync(new URL("../supabase/migrations/20270104000000_order_save_version_guard.sql", import.meta.url), "utf8");
 const monotonicMigration = readFileSync(new URL("../supabase/migrations/20270105000000_order_version_monotonic.sql", import.meta.url), "utf8");
+const rangeMigration = readFileSync(new URL("../supabase/migrations/20270117000000_driver_history_order_finance.sql", import.meta.url), "utf8");
 const ids = ["00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"];
 const region = "60000000-0000-4000-8000-000000000001";
 
@@ -118,4 +119,47 @@ test("changed orders receive a strictly increasing version even when the clock r
   await db.query("update public.orders set customer='Again' where id=$1", [ids[0]]);
   const again = (await db.query("select last_operation from public.orders where id=$1", [ids[0]])).rows[0].last_operation;
   assert.equal(again.at, "2030-01-01T00:00:00.000002+00:00");
+});
+
+test("date-range saves reject excluded linked finance while ordinary calendar saves remain unchanged", async t => {
+  const { db, row, save, get } = await fixture(t);
+  const [created] = await save([{ row: { ...row(ids[0]), end_date: "2026-12-03" }, exists: false, version: null }]);
+  await db.exec(`reset role;
+    create schema auth;
+    create function auth.uid() returns uuid language sql as $$select '${ids[0]}'::uuid$$;
+    create function public.is_staff() returns boolean language sql as $$select true$$;
+    create function public.is_admin() returns boolean language sql as $$select true$$;
+    create table public.profiles(id uuid,region_id uuid);
+    create table public.driver_assignments(id uuid,order_id uuid,service_date date,status text);
+    create table public.driver_assignment_events(assignment_id uuid,event_type text);
+    create table public.driver_historical_finance_links(id uuid,order_id uuid,service_date date);
+    create table public.driver_finance_claims(assignment_id uuid,historical_link_id uuid);
+    create table public.driver_daily_fuel(assignment_id uuid,historical_link_id uuid);
+    create table public.admin_order_advance_items(order_id uuid,service_date date);
+    create table public.order_advance_manual_amounts(order_id uuid,service_date text);
+    create table public.order_fuel_manual_amounts(order_id uuid,service_date text);
+    create function public.driver_finance_data_v2(target_month text) returns jsonb language plpgsql as $$
+    begin return (select jsonb_build_object('assignmentId',a.id,'date',a.service_date,'orderName',o.customer)
+      || jsonb_build_object('date',a.service_date,'base',0)
+      from public.driver_assignments a join public.orders o on o.id=a.order_id limit 1); end $$;
+    create function public.driver_historical_finance_data_v2(target_month text) returns jsonb language plpgsql as $$
+    begin return (select jsonb_build_object('assignmentId',l.id,'historical',true,'date',l.service_date)
+      from public.driver_historical_finance_links l limit 1); end $$;
+    insert into public.driver_historical_finance_links values ('${ids[1]}','${ids[0]}','2026-12-01');
+    insert into public.driver_finance_claims values (null,'${ids[1]}');
+  `);
+  await db.exec(rangeMigration);
+  await db.exec("set role authenticated");
+  const original = await get(ids[0]);
+  const protectedSave = entries => db.query("select public.save_orders_if_unchanged_v2($1::jsonb)",
+    [JSON.stringify(entries)]);
+  await assert.rejects(protectedSave([{ row: { ...original, date: "2026-12-02" },
+    exists: true, version: created.last_operation }]), /ORDER_RANGE_HAS_RECORDS/);
+  assert.equal((await get(ids[0])).date, "2026-12-01");
+  await protectedSave([{ row: { ...original, customer: "Same range" }, exists: true,
+    version: created.last_operation }]);
+  const updated = await get(ids[0]);
+  await save([{ row: { ...updated, date: "2026-12-02", end_date: "2026-12-04" },
+    exists: true, version: updated.last_operation }]);
+  assert.equal((await get(ids[0])).date, "2026-12-02");
 });

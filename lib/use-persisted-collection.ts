@@ -4,7 +4,6 @@ import {
   useCallback,
   useRef,
   useState,
-  type Dispatch,
   type SetStateAction,
 } from "react";
 import { buildApiErrorMessage, readJsonSafely } from "@/lib/api-client";
@@ -55,7 +54,7 @@ export function usePersistedCollection<T extends Identified>(
     return true;
   }, [collection]);
 
-  const updateItems = useCallback<Dispatch<SetStateAction<T[]>>>((action) => {
+  const updateItems = useCallback((action: SetStateAction<T[]>, options?: { protectOrderDateRange?: boolean }) => {
     const previous = itemsRef.current;
     const requested = typeof action === "function" ? action(previous) : action;
     if (requested === previous) return;
@@ -107,7 +106,8 @@ export function usePersistedCollection<T extends Identified>(
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ collection, upsert: upsert.map(withoutOperation), deleteIds, deletePassword,
-            ...(collection === "orders" ? { expectedVersions } : {}) }),
+            ...(collection === "orders" ? { expectedVersions,
+              ...(options?.protectOrderDateRange ? { protectDateRange: true } : {}) } : {}) }),
         });
         const result = await readJsonSafely(response);
         if (!response.ok) {

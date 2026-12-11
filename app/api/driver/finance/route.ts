@@ -15,7 +15,8 @@ export async function GET(request: Request) {
     const identity = await requireDriver();
     if (identity.response) return identity.response;
     const query = Object.fromEntries(new URL(request.url).searchParams);
-    const parsed = z.object({ month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/) }).strict().safeParse(query);
+    const parsed = z.object({ month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/),
+      orderDetails: z.literal("1").optional() }).strict().safeParse(query);
     if (!parsed.success) return jsonResponse({ error: "請選択有效月份。" }, { status: 400 });
     const links = await identity.supabase.rpc("ensure_driver_historical_finance_links", {
       target_month: parsed.data.month,
@@ -24,7 +25,9 @@ export async function GET(request: Request) {
       console.error("Driver historical finance links rejected.", { code: links.error.code });
       return jsonResponse({ error: "歴史訂単财务入口读取失败，請重试。" }, { status: 503 });
     }
-    const { data, error } = await identity.supabase.rpc("driver_finance_data_v2", { target_month: parsed.data.month });
+    const orderDetails = parsed.data.orderDetails === "1";
+    const { data, error } = await identity.supabase.rpc(
+      orderDetails ? "driver_finance_data_v3" : "driver_finance_data_v2", { target_month: parsed.data.month });
     if (error) {
       console.error("Driver finance read rejected.", { code: error.code });
       return jsonResponse({ error: "财务读取失败，請重试或联系管理员。" }, { status: 503 });
@@ -34,7 +37,8 @@ export async function GET(request: Request) {
       console.error("Driver daily fuel read rejected.", { code: fuel.error.code });
       return jsonResponse({ error: "燃油費申報读取失败，請重试。" }, { status: 503 });
     }
-    const historical = await identity.supabase.rpc("driver_historical_finance_data_v2", {
+    const historical = await identity.supabase.rpc(
+      orderDetails ? "driver_historical_finance_data_v3" : "driver_historical_finance_data_v2", {
       target_month: parsed.data.month,
     });
     if (historical.error) {
@@ -56,7 +60,7 @@ export async function GET(request: Request) {
     const noOrderData = driverNoOrderAdvanceDataSchema.parse(noOrder.data);
     return jsonResponse(financeDataSchema.parse({
       ...finance, trips: [...finance.trips, ...historicalTrips],
-      wages: includeApprovedNoOrderAdvancesInWages(finance.wages, noOrderData.claims),
+      wages: includeApprovedNoOrderAdvancesInWages(finance.wages, noOrderData.claims, orderDetails),
       fuelClaims,
     }));
   } catch (error) {
