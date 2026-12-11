@@ -170,6 +170,7 @@ export type Database = {
     Views: Record<string, never>;
     Functions: {
       save_orders_if_unchanged: { Args: { entries: Json }; Returns: Json };
+      save_orders_if_unchanged_v2: { Args: { entries: Json }; Returns: Json };
       staff_operation_reports: { Args: { target_month: string; target_region: string | null }; Returns: Json };
       staff_operation_report_command: { Args: { command: Json }; Returns: Json };
       admin_driver_logins: { Args: Record<string, never>; Returns: Json };
@@ -189,6 +190,7 @@ export type Database = {
       staff_submit_driver_monthly_shift_v2: { Args: { target_driver: string; target_month: string; expected_version: number; target_request: string; rest_dates: string[]; attendance_dates: string[]; note: string }; Returns: Json };
       driver_finance_data: { Args: { target_month: string }; Returns: Json };
       driver_finance_data_v2: { Args: { target_month: string }; Returns: Json };
+      driver_finance_data_v3: { Args: { target_month: string }; Returns: Json };
       driver_no_order_advance_data: { Args: { target_month: string }; Returns: Json };
       submit_driver_no_order_advance: {
         Args: {
@@ -226,6 +228,7 @@ export type Database = {
       ensure_driver_historical_finance_links: { Args: { target_month: string }; Returns: undefined };
       driver_historical_finance_data: { Args: { target_month: string }; Returns: Json };
       driver_historical_finance_data_v2: { Args: { target_month: string }; Returns: Json };
+      driver_historical_finance_data_v3: { Args: { target_month: string }; Returns: Json };
       submit_driver_finance: { Args: { target_assignment: string; target_category: string; expected_version: number; target_request: string; items: Json; hours: number }; Returns: Json };
       submit_driver_historical_finance: { Args: { target_link: string; target_category: string; expected_version: number; target_request: string; items: Json; hours: number }; Returns: Json };
       admin_driver_finance: { Args: { target_month: string }; Returns: Json };

@@ -41,6 +41,24 @@ test("Excel places the complete office name on the line below the company", asyn
   assert.equal(sheet.getRow(2).height, 34);
 });
 
+test("payment Excel exports only supplied rows with matching labels and numeric amounts", async () => {
+  const paymentExcel = load("lib/driver-payment-excel.ts", {}, {
+    "@/lib/driver-payment-download": { saveBlob() {} },
+  });
+  const summary = { driver: "=Driver", company: "Example 本社営業所", advances: 100, overtime: 200,
+    bonus: 300, percentage: 400, fixed: 500, manual: -50, total: 1450 };
+  const workbook = await paymentExcel.buildDriverPaymentWorkbook("2026-10", [summary]);
+  const restored = await new ExcelJS.Workbook().xlsx.load(await workbook.xlsx.writeBuffer());
+  const sheet = restored.getWorksheet("支払管理");
+  assert.equal(sheet.rowCount, 2);
+  assert.deepEqual(sheet.getRow(1).values.slice(1), ["運転士姓名", "運転士立替", "超時工資", "奖励工資",
+    "運転士比例工資", "運転士固定工資", "手動项目", "支付総額"]);
+  assert.equal(sheet.getCell("A2").value, "=Driver\nExample\n本社営業所");
+  assert.equal(sheet.getCell("A2").type, ExcelJS.ValueType.String);
+  assert.deepEqual(sheet.getRow(2).values.slice(2), [100, 200, 300, 400, 500, -50, 1450]);
+  await assert.rejects(paymentExcel.buildDriverPaymentWorkbook("2026-10", []), /勾选/);
+});
+
 test("styled salary workbook round-trips as real XLSX with four accurate formula summaries and A4 multipage setup", async () => {
   const workbook = await excel.buildDriverWageWorkbook(data);
   const buffer = await workbook.xlsx.writeBuffer();

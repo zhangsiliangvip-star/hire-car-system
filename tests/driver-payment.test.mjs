@@ -292,7 +292,7 @@ test("directory cancellation, overwrite rejection, unsupported browsers and writ
 });
 
 function uiHarness({ canEdit = true, confirmed = true } = {}) {
-  const states = [], refs = [], saves = [], downloads = [];
+  const states = [], refs = [], saves = [], downloads = [], excelDownloads = [];
   let cursor = 0, refCursor = 0;
   const props = { month, onMonthChange() {}, regionId: "tokyo", rows: [row], manualItems: [manual],
     drivers: [driver], companies: [company], canEdit, pendingSave: false,
@@ -307,12 +307,37 @@ function uiHarness({ canEdit = true, confirmed = true } = {}) {
     "@/lib/driver-payment-download": { downloadDriverPaymentInvoices: async (invoices, batch) => {
       downloads.push({ invoices, batch }); return "saved";
     } },
+    "@/lib/driver-payment-excel": { downloadDriverPaymentExcel: async (selectedMonth, rows) =>
+      excelDownloads.push({ month: selectedMonth, rows }) },
   });
   const render = () => { cursor = 0; refCursor = 0; return DriverPayments(props); };
   const label = name => walk(render()).find(node => node.props["aria-label"] === name);
   const button = name => walk(render()).find(node => node.type === "button" && node.props.children === name);
-  return { props, saves, downloads, render, label, button };
+  return { props, saves, downloads, excelDownloads, render, label, button };
 }
+
+test("payment exports only checked visible rows and resets selection for a new month", async () => {
+  const h = uiHarness();
+  h.props.drivers.push({ ...driver, id: "second", name: "Second" });
+  h.props.rows.push({ ...row, driver: "Second" });
+  assert.equal(h.label("全选当前支付记录").props.checked, true);
+  h.label(`选择${driver.name}的支付记录`).props.onChange({ target: { checked: false } });
+  await h.button("批量下载請求書（选择文件夹）").props.onClick();
+  await new Promise(done => setImmediate(done));
+  assert.deepEqual(Array.from(h.downloads[0].invoices, invoice => invoice.driver.name), ["Second"]);
+  await h.button("导出Excel").props.onClick();
+  await new Promise(done => setImmediate(done));
+  assert.deepEqual(Array.from(h.excelDownloads[0].rows, item => item.driver), ["Second"]);
+  h.label("全选当前支付记录").props.onChange({ target: { checked: false } });
+  assert.equal(h.button("导出Excel").props.disabled, true);
+  h.props.month = "2026-12";
+  h.props.rows = h.props.rows.map(item => ({ ...item, serviceDate: "2026-12-12" }));
+  h.props.manualItems = [];
+  assert.equal(h.label("全选当前支付记录").props.checked, true);
+  h.props.month = month;
+  h.props.rows = h.props.rows.map(item => ({ ...item, serviceDate: "2026-11-12" }));
+  assert.equal(h.label("全选当前支付记录").props.checked, true);
+});
 
 test("payment list places the affiliation office on its own final line without changing the saved company", () => {
   const h = uiHarness();

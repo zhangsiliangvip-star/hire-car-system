@@ -90,6 +90,24 @@ test("driver wage summaries add approved no-order advances without changing base
   ]);
 });
 
+test("driver wage summaries retain all orders on the same day", () => {
+  const wages = noOrder.includeApprovedNoOrderAdvancesInWages([
+    { date: "2026-12-03", base: 5000, bonus: 0, overtime: 0, advances: 700 },
+    { date: "2026-12-03", base: 6000, bonus: 0, overtime: 0, advances: 300 },
+  ], [
+    { status: "approved", serviceDate: "2026-12-03", items: [{ amount: 400 }] },
+  ]);
+  assert.equal(wages.length, 2);
+  assert.equal(wages.reduce((sum, row) => sum + row.base, 0), 11000);
+  assert.equal(wages.reduce((sum, row) => sum + row.advances, 0), 1400);
+  const separate = noOrder.includeApprovedNoOrderAdvancesInWages([
+    { date: "2026-12-03", orderId: "first", base: 5000, bonus: 0, overtime: 0, advances: 700 },
+    { date: "2026-12-03", orderId: "second", base: 6000, bonus: 0, overtime: 0, advances: 300 },
+  ], [{ status: "approved", serviceDate: "2026-12-03", items: [{ amount: 400 }] }], true);
+  assert.deepEqual(JSON.parse(JSON.stringify(separate.map(row => [row.orderId ?? null, row.advances]))),
+    [["first", 700], ["second", 300], [null, 400]]);
+});
+
 test("operator names are resolved for administrators without changing the original RPC", async t => {
   const db = new PGlite();
   t.after(() => db.close());

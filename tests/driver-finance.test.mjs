@@ -91,8 +91,8 @@ function handler({ admin = false, dailyFuel = false, denied = 0, testMode = true
   const supabase = { rpc: async (name, args) => {
     calls.push({ name, args }); return { data: name === "driver_no_order_advance_data" ? noOrderData :
       ["driver_daily_fuel_data", "admin_driver_daily_fuel"].includes(name) ? [] :
-      name === "driver_historical_finance_data_v2" ? historical :
-      name === "driver_finance_data_v2" && result ? Object.fromEntries(Object.entries(result).filter(([key]) => key !== "fuelClaims")) : result, error };
+      ["driver_historical_finance_data_v2", "driver_historical_finance_data_v3"].includes(name) ? historical :
+      ["driver_finance_data_v2", "driver_finance_data_v3"].includes(name) && result ? Object.fromEntries(Object.entries(result).filter(([key]) => key !== "fuelClaims")) : result, error };
   } };
   const exports = load(admin ? "app/api/driver-finance-review/route.ts" :
     dailyFuel ? "app/api/driver/fuel/route.ts" : "app/api/driver/finance/route.ts", {

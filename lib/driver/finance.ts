@@ -34,6 +34,7 @@ export const financeClaimSchema = z.object({
 }).strict();
 export const financeTripSchema = z.object({
   assignmentId: z.uuid(), date: z.iso.date(), orderName: z.string().optional(),
+  orderId: z.uuid().optional(),
   pickup: z.string(), destination: z.string(),
   historical: z.boolean().optional(), orderStartDate: z.iso.date().optional(),
   existingOvertimeHours: z.number().nonnegative(),
@@ -45,7 +46,7 @@ export const financeDataSchema = z.object({
   manualItems: z.array(z.object({ name: z.string(), amount: z.number() }).strict()),
   wages: z.array(z.object({
     date: z.iso.date(), base: z.number(), bonus: z.number(), overtime: z.number(),
-    advances: z.number(),
+    advances: z.number(), orderId: z.uuid().optional(), orderName: z.string().optional(),
   }).strict()),
 }).strict();
 export const financeReviewSchema = z.object({

@@ -223,6 +223,7 @@ const mutationSchema = z.discriminatedUnion("collection", [
   z.object({
     collection: z.literal("orders"),
     upsert: z.array(orderSchema).max(500),
+    protectDateRange: z.boolean().optional(),
     expectedVersions: z.array(z.object({
       id: idSchema,
       exists: z.boolean(),
@@ -771,7 +772,8 @@ async function applyMutation(
   if (mutation.collection === "orders") {
     if (mutation.upsert.length) {
       const versions = new Map(mutation.expectedVersions.map(version => [version.id, version]));
-      const { data, error } = await supabase.rpc("save_orders_if_unchanged", {
+      const { data, error } = await supabase.rpc(
+        mutation.protectDateRange ? "save_orders_if_unchanged_v2" : "save_orders_if_unchanged", {
         entries: mutation.upsert.map(order => {
           const version = versions.get(order.id)!;
           return { row: toOrderRow(order), exists: version.exists, version: version.version };
@@ -1156,6 +1158,10 @@ export async function POST(request: Request) {
     }
     if (error instanceof OrderReceiptCleanupError) {
       return jsonResponse({ error: error.message }, { status: 500 });
+    }
+    if (typeof error === "object" && error !== null && "code" in error && error.code === "PT409" &&
+      "message" in error && error.message === "ORDER_RANGE_HAS_RECORDS") {
+      return jsonResponse({ error: "移出的日期仍有派单或财务申报等关联记录，当前修改未保存。請恢复日期并先处理相关记录。" }, { status: 409 });
     }
     if (typeof error === "object" && error !== null && "code" in error && error.code === "PT409") {
       return jsonResponse({ error: "訂単已被其他操作更新，当前修改未保存。請保留或复制输入内容，重新载入后核对再操作。" }, { status: 409 });

@@ -3100,7 +3100,53 @@ test("reservation daily summary and fares share accounting data and preserve leg
   assert.ok(form.includes("每日行程与車費") && form.includes("行程簡概") && form.includes("当日車費（JPY）"));
   assert.match(form, /getOrderDateKeys\(form\)\.map/);
   assert.match(source, /financeByDate: getReservationFinance\(order\)/);
-  assert.match(source, /financeByDate: shiftFinanceDates\(form\.financeByDate, dateOffset\)/);
+  assert.doesNotMatch(source, /financeByDate: shiftFinanceDates\(form\.financeByDate, dateOffset\)/);
+  assert.match(source, /financeByDate: shiftFinanceDates\(changeOrderVehicle\(order, target, true\)\.financeByDate, dateOffset\)/);
+});
+
+test("editing date boundaries retains dated values and protects excluded data", () => {
+  const source = fs.readFileSync(path.join(root, "app\\page.tsx"), "utf8");
+  const defaults = source.match(/const emptyOrderFinance: OrderFinance = \{[\s\S]*?\n\};/)[0];
+  const amounts = source.slice(source.indexOf("function getOrderFinanceAmount("), source.indexOf("function getDriverOvertimeFee("));
+  const helpers = source.slice(source.indexOf("function getOrderDateKeys("), source.indexOf("function getOrderFinanceForOrder("));
+  const adjustment = source.slice(source.indexOf("  function changeOrderDates("), source.indexOf("  function addOrder(", source.indexOf("  function changeOrderDates(")));
+  const context = {
+    shiftDateKey: (date, offset) => new Date(new Date(`${date}T00:00:00Z`).getTime() + offset * 86400000).toISOString().slice(0, 10),
+    getServiceDriver: (order, date) => order.financeByDate[date]?.driver ?? order.driver ?? "",
+    orderDateRange: { current: { date: "2027-01-05", endDate: "2027-01-06" } },
+  };
+  context.setForm = next => { context.form = next; };
+  vm.createContext(context);
+  vm.runInContext(ts.transpileModule(defaults + amounts + helpers + adjustment, {
+    compilerOptions: { target: ts.ScriptTarget.ES2020 },
+  }).outputText, context);
+  const empty = vm.runInContext("emptyOrderFinance", context);
+  context.form = { date: "2027-01-05", endDate: "2027-01-06", offDates: [], driver: "Default",
+    orderPrice: 300, financeByDate: {
+      "2027-01-05": { ...empty, driver: "Driver", dailyFare: 100, tripSummary: "first" },
+      "2027-01-06": { ...empty, driver: "", dailyFare: 200, tripSummary: "second" },
+    } };
+  context.changeOrderDates("2027-01-04", "2027-01-06");
+  assert.equal(context.form.financeByDate["2027-01-04"].driver, "");
+  assert.equal(context.form.financeByDate["2027-01-04"].dailyFare, 0);
+  assert.equal(context.form.financeByDate["2027-01-05"].tripSummary, "first");
+  assert.equal(context.form.financeByDate["2027-01-06"].tripSummary, "second");
+  context.changeOrderDates("2027-01-06", "2027-01-06");
+  assert.deepEqual(plain(context.getExcludedOrderDataDates(context.form, context.orderDateRange.current)), ["2027-01-05"]);
+  context.changeOrderDates("2027-01-04", "2027-01-05");
+  assert.equal(context.form.financeByDate["2027-01-06"].tripSummary, "second");
+  assert.deepEqual(plain(context.getExcludedOrderDataDates(context.form, context.orderDateRange.current)), ["2027-01-06"]);
+  context.changeOrderDates("2027-01-04", "2027-01-06");
+  assert.equal(context.getExcludedOrderDataDates(context.form, context.orderDateRange.current).length, 0);
+  context.form.vehicle = "Alphard";
+  context.form.vehiclePlate = "TEST";
+  context.form.financeByDate["2027-01-04"] = { ...empty, vehicle: "Alphard", vehiclePlate: "TEST", vehicleOverride: false };
+  context.changeOrderDates("2027-01-05", "2027-01-06");
+  assert.equal(context.getExcludedOrderDataDates(context.form, context.orderDateRange.current).length, 0);
+  context.form.financeByDate["2027-01-04"].vehicleOverride = true;
+  assert.deepEqual(plain(context.getExcludedOrderDataDates(context.form, context.orderDateRange.current)), ["2027-01-04"]);
+  context.form.financeByDate["2027-01-04"] = { ...empty, driverPaymentType: "wage" };
+  assert.deepEqual(plain(context.getExcludedOrderDataDates(context.form, context.orderDateRange.current)), ["2027-01-04"]);
 });
 
 test("daily itinerary includes independent drivers and payment shortcuts while default driver fills service days", () => {

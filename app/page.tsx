@@ -845,6 +845,26 @@ function getReservationFinance(order: Pick<Order, "financeByDate" | "orderPrice"
   return financeByDate;
 }
 
+function getExcludedOrderDataDates(order: OrderDraft, reference: Pick<Order, "date" | "endDate"> | null): string[] {
+  const defaults: Record<string, unknown> = emptyOrderFinance;
+  const dates = new Set(order.offDates.filter(date => date < order.date || date > order.endDate));
+  for (const date of reference ? getOrderDateKeys(reference) : []) {
+    if ((date < order.date || date > order.endDate) && !order.offDates.includes(date) &&
+      getServiceDriver(order, date)) dates.add(date);
+  }
+  for (const [date, finance] of Object.entries(order.financeByDate)) {
+    if (date >= order.date && date <= order.endDate) continue;
+    if (Object.entries(finance).some(([key, value]) => {
+      if (!finance.vehicleOverride && finance.vehicle === order.vehicle &&
+        (finance.vehiclePlate || "") === (order.vehiclePlate || "") &&
+        (key === "vehicle" || key === "vehiclePlate")) return false;
+      return value !== undefined && value !== null && value !== "" &&
+        value !== (defaults[key] ?? (typeof value === "number" ? 0 : false));
+    })) dates.add(date);
+  }
+  return [...dates].sort();
+}
+
 function updateReservationFinance(
   draft: OrderDraft,
   date: string,
@@ -1522,7 +1542,7 @@ export default function Home() {
   const calendarUndoInProgressRef = useRef(false);
   const applyingCalendarUndoUpdateRef = useRef(false);
   const setOrders = useCallback(
-    (action: Order[] | ((previousOrders: Order[]) => Order[])) => {
+    (action: Order[] | ((previousOrders: Order[]) => Order[]), protectOrderDateRange = false) => {
       let nextUndo: { before: Order[]; after: Order[] } | null = null;
       let clearUndo = false;
       updateOrders((previousOrders) => {
@@ -1537,7 +1557,7 @@ export default function Home() {
           }
         }
         return nextOrders;
-      });
+      }, { protectOrderDateRange });
       if (clearUndo) {
         calendarUndoRef.current = null;
         setCanUndoCalendarAction(false);
@@ -1793,6 +1813,10 @@ export default function Home() {
   });
   const [vehicleNameMode, setVehicleNameMode] = useState("");
   const [form, setForm] = useState<OrderDraft>(() => createEmptyDraft());
+  const orderDateRange = useRef<{ date: string; endDate: string } | null>(null);
+  const removedOrderDates = orderDateRange.current
+    ? getOrderDateKeys(orderDateRange.current).filter(date => date < form.date || date > form.endDate) : [];
+  const excludedOrderDataDates = getExcludedOrderDataDates(form, orderDateRange.current);
   const [offDateInput, setOffDateInput] = useState("");
   const [driverSelectionTarget, setDriverSelectionTarget] = useState<string | null>(null);
   const [sourceSelectionOpen, setSourceSelectionOpen] = useState<
@@ -3749,6 +3773,7 @@ export default function Home() {
     }
 
     setEditingOrderId(null);
+    orderDateRange.current = { date, endDate: date };
     setForm(createEmptyDraft(vehicle.name, date, vehicle.plate));
     setOffDateInput("");
     setCustomCompanyMode(false);
@@ -4748,6 +4773,7 @@ export default function Home() {
   function openEditOrder(order: Order) {
     setEditingOrderId(order.id);
     editingOrderVersion.current = order.lastOperation ?? null;
+    orderDateRange.current = { date: order.date, endDate: order.endDate || order.date };
 
     setForm({
       regionId: order.regionId,
@@ -4985,8 +5011,29 @@ export default function Home() {
     setCustomCompanyMode(false);
   }
 
+  function changeOrderDates(date: string, endDate: string) {
+    const previousDates = new Set(getOrderDateKeys(form));
+    const nextForm = { ...form, date, endDate, financeByDate: getReservationFinance(form) };
+    for (const day of getOrderDateKeys(nextForm)) {
+      if (!previousDates.has(day) && !nextForm.financeByDate[day]) {
+        nextForm.financeByDate[day] = { ...emptyOrderFinance };
+      }
+    }
+    const reference = orderDateRange.current;
+    orderDateRange.current = reference
+      ? { date: date < reference.date ? date : reference.date,
+        endDate: endDate > reference.endDate ? endDate : reference.endDate }
+      : { date, endDate };
+    setForm(nextForm);
+  }
+
   function addOrder(skipConflictCheck = false) {
     if (dialogSavingRef.current) return;
+    const excludedDataDates = getExcludedOrderDataDates(form, orderDateRange.current);
+    if (excludedDataDates.length) {
+      alert(`日期范围外仍有数据：${excludedDataDates.join("、")}。請恢复日期并先处理这些数据。`);
+      return;
+    }
     if (editingOrderId !== null && !orders.some((order) => order.id === editingOrderId)) {
       alert("预约已削除，請关闭窗口后重新操作。");
       return;
@@ -5044,7 +5091,8 @@ export default function Home() {
       ...form,
       vehiclePlate: formVehicle ? formVehicle.plate : form.vehiclePlate,
       flightNumber: form.flightNumber.trim().toUpperCase().replace(/\s+/g, ""),
-      financeByDate: form.financeByDate,
+      financeByDate: Object.fromEntries(Object.entries(form.financeByDate)
+        .filter(([date]) => date >= form.date && date <= form.endDate)),
       driver: form.driver.trim(),
       orderSource: form.orderSource.trim(),
       company: form.company.trim(),
@@ -5094,7 +5142,7 @@ export default function Home() {
             ? { id: order.id, ...savedForm }
             : order,
         ),
-      );
+      true);
     }
 
     return finishDialogSave([waitForOrders()], closeForm);
@@ -9852,22 +9900,10 @@ export default function Home() {
                   onChange={(e) => {
                     const nextDate = e.target.value;
                     if (!nextDate) return;
-                    const dateOffset = Math.round(
-                      (new Date(`${nextDate}T00:00:00Z`).getTime() -
-                        new Date(`${form.date}T00:00:00Z`).getTime()) / 86_400_000,
-                    );
                     const nextEndDate = form.endDate < nextDate
                       ? nextDate
                       : form.endDate;
-                    setForm({
-                      ...form,
-                      date: nextDate,
-                      financeByDate: shiftFinanceDates(form.financeByDate, dateOffset),
-                      endDate: nextEndDate,
-                      offDates: form.offDates.filter(
-                        (offDate) => offDate >= nextDate && offDate <= nextEndDate,
-                      ),
-                    });
+                    changeOrderDates(nextDate, nextEndDate);
                   }}
                 />
               </label>
@@ -9883,16 +9919,18 @@ export default function Home() {
                   value={form.endDate}
                   onChange={(e) => {
                     const nextEndDate = e.target.value;
-                    setForm({
-                      ...form,
-                      endDate: nextEndDate,
-                      offDates: form.offDates.filter(
-                        (offDate) => offDate >= form.date && offDate <= nextEndDate,
-                      ),
-                    });
+                    changeOrderDates(form.date, nextEndDate);
                   }}
                 />
               </label>
+
+              {removedOrderDates.length > 0 && <p role="status" className="text-sm font-medium text-amber-700">
+                已移出日期：{removedOrderDates.slice(0, 5).join("、")}
+                {removedOrderDates.length > 5 ? ` 等${removedOrderDates.length}天` : ""}。
+                {excludedOrderDataDates.length > 0
+                  ? `其中${excludedOrderDataDates.join("、")}有数据，請恢复日期并先处理，否则无法保存。`
+                  : "如有关联申报等记录，保存时也会检查。"}
+              </p>}
 
               <div className="space-y-2">
                 <label htmlFor="order-off-date" className="block text-sm font-medium">

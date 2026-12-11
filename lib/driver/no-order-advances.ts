@@ -106,9 +106,12 @@ export type NoOrderAdvanceVehicle = z.infer<typeof noOrderAdvanceVehicleSchema>;
 export type NoOrderAdvanceSummaryRow = z.infer<typeof noOrderAdvanceSummaryRowSchema>;
 export type NoOrderAdvanceAdminRow = z.infer<typeof noOrderAdvanceAdminRowWithActorNamesSchema>;
 
-export function includeApprovedNoOrderAdvancesInWages(
-  wages: { date: string; base: number; bonus: number; overtime: number; advances: number }[],
+export function includeApprovedNoOrderAdvancesInWages<T extends {
+  date: string; base: number; bonus: number; overtime: number; advances: number;
+}>(
+  wages: T[],
   claims: NoOrderAdvanceClaim[],
+  separate = false,
 ) {
   const advancesByDate = new Map<string, number>();
   for (const claim of claims) {
@@ -117,16 +120,19 @@ export function includeApprovedNoOrderAdvancesInWages(
       (advancesByDate.get(claim.serviceDate) ?? 0) +
         claim.items.reduce((total, item) => total + item.amount, 0));
   }
-  const wagesByDate = new Map(wages.map(row => [row.date, row]));
+  const result: { date: string; base: number; bonus: number; overtime: number; advances: number;
+    orderId?: string; orderName?: string }[] = wages.map(row => ({ ...row }));
+  const firstWageByDate = new Map<string, number>();
+  result.forEach((row, index) => {
+    if (!firstWageByDate.has(row.date)) firstWageByDate.set(row.date, index);
+  });
   for (const [serviceDate, amount] of advancesByDate) {
-    const current = wagesByDate.get(serviceDate);
-    wagesByDate.set(serviceDate, {
-      date: serviceDate,
-      base: current?.base ?? 0,
-      bonus: current?.bonus ?? 0,
-      overtime: current?.overtime ?? 0,
-      advances: (current?.advances ?? 0) + amount,
-    });
+    const index = separate ? undefined : firstWageByDate.get(serviceDate);
+    if (index === undefined) {
+      result.push({ date: serviceDate, base: 0, bonus: 0, overtime: 0, advances: amount });
+    } else {
+      result[index].advances += amount;
+    }
   }
-  return [...wagesByDate.values()].sort((first, second) => first.date.localeCompare(second.date));
+  return result.sort((first, second) => first.date.localeCompare(second.date));
 }

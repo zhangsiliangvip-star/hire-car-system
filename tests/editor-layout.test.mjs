@@ -140,6 +140,7 @@ function render(id, overrides = {}) {
   const context = {
     require, exports: {}, dialogSaving: false, orders: [form],
     editingOrderId: "order", form, customCompanyMode: false, offDateInput: "",
+    removedOrderDates: [], excludedOrderDataDates: [],
     orderSourceShortNameByRegion: new Map(), orderFormVehicles: [vehicle], orderFormAvailableVehicles: [vehicle.name],
     orderFormVehicleAvailableByName: new Map([[vehicle.name, true]]), companies: ["测试会社"],
     getRegionForNewRecords: () => "region", getOrderDateKeys: () => ["2026-11-12", "2026-11-13"],

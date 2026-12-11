@@ -41,7 +41,7 @@ export default function DriverHistory({ initialMonth }: { initialMonth?: string 
           if (parsed.month !== month) throw new Error("訂単月份不一致，請重新打开页面重试。");
           return parsed.entries;
         }),
-        read(`/api/driver/finance?month=${encodeURIComponent(month)}`, "财务").then(value => {
+        read(`/api/driver/finance?month=${encodeURIComponent(month)}&orderDetails=1`, "财务").then(value => {
           const parsed = financeDataSchema.parse(value);
           if ([...parsed.trips, ...parsed.wages].some(item => !item.date.startsWith(`${month}-`)))
             throw new Error("财务月份不一致，請重新打开页面重试。");
@@ -93,20 +93,43 @@ export default function DriverHistory({ initialMonth }: { initialMonth?: string 
         const trips = loaded.finance?.trips.filter(item => item.date === date &&
           (item.claims.length || item.existingOvertimeHours > 0)) ?? [];
         const wages = loaded.finance?.wages.filter(item => item.date === date) ?? [];
-        const claims = trips.flatMap(trip => trip.claims
-          .filter(claim => claim.category === "company" || claim.category === "trip")
-          .map(claim => ({ trip, claim })));
+        const orderIds = [...new Set([...orders.map(order => order.orderId),
+          ...wages.flatMap(wage => wage.orderId ? [wage.orderId] : []),
+          ...trips.flatMap(trip => trip.orderId ? [trip.orderId] : [])])];
+        const unassignedWages = wages.filter(wage => !wage.orderId);
+        const unassignedTrips = trips.filter(trip => !trip.orderId);
         const dailyWage = wages.reduce((sum, wage) => sum + wage.base + wage.bonus + wage.overtime, 0);
         return <section className="driver-card driver-history-card" key={date} aria-label={`${date}履歴`}>
           <h2>{date}</h2>
-          <div className="driver-row driver-history-row"><span>订单名称</span>
-            <strong>{orders.length ? orders.map(order => order.orderName || "訂単内容未填写").join("、") : "当日无订单"}</strong>
-          </div>
-          {claims.length ? claims.map(({ trip, claim }) => <div className="driver-row driver-history-row" key={`${trip.assignmentId}-${claim.category}`}>
-            <span>立替</span>
-            <strong>{trip.pickup} → {trip.destination} · {yen(claim.expenses.reduce((sum, item) => sum + item.amount, 0))}
-              {" · "}{statusLabels[claim.status]}</strong>
-          </div>) : <div className="driver-row driver-history-row"><span>立替</span><strong>{yen(0)}</strong></div>}
+          {orderIds.map(orderId => {
+            const orderWages = wages.filter(wage => wage.orderId === orderId);
+            const orderTrips = trips.filter(trip => trip.orderId === orderId);
+            const name = orders.find(order => order.orderId === orderId)?.orderName ||
+              orderWages.find(wage => wage.orderName)?.orderName ||
+              orderTrips.find(trip => trip.orderName)?.orderName || "訂単内容未填写";
+            return <div key={orderId}>
+              <div className="driver-row driver-history-row"><span>订单名称</span><strong>{name}</strong></div>
+              <div className="driver-row driver-history-row"><span>订单工资</span>
+                <strong>{orderWages.length ? yen(orderWages.reduce((sum, wage) =>
+                  sum + wage.base + wage.bonus + wage.overtime, 0)) : "未核算"}</strong></div>
+              <div className="driver-row driver-history-row"><span>后台已记立替</span>
+                <strong>{yen(orderWages.reduce((sum, wage) => sum + wage.advances, 0))}</strong></div>
+              {orderTrips.flatMap(trip => trip.claims.filter(claim => claim.category !== "overtime")
+                .map((claim, index) => <div className="driver-row driver-history-row"
+                  key={`${trip.assignmentId}-${claim.claimId || claim.category}-${index}`}>
+                  <span>申报立替</span>
+                  <strong>{yen(claim.expenses.reduce((sum, item) => sum + item.amount, 0))} · {statusLabels[claim.status]}</strong>
+                </div>))}
+            </div>;
+          })}
+          {unassignedWages.some(wage => wage.advances) && <div className="driver-row driver-history-row">
+            <span>无订单立替</span><strong>{yen(unassignedWages.reduce((sum, wage) => sum + wage.advances, 0))}</strong>
+          </div>}
+          {unassignedTrips.flatMap(trip => trip.claims.filter(claim => claim.category !== "overtime")
+            .map((claim, index) => <div className="driver-row driver-history-row" key={`${trip.assignmentId}-${index}`}>
+              <span>立替</span><strong>{yen(claim.expenses.reduce((sum, item) => sum + item.amount, 0))}
+                {" · "}{statusLabels[claim.status]}</strong>
+            </div>))}
           <div className="driver-row driver-history-row"><span>当日工资</span>
             <strong>{wages.length ? yen(dailyWage) : "未核算"}</strong>
           </div>
