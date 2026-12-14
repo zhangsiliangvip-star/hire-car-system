@@ -151,6 +151,7 @@ function ReviewDialog({ rows, name, busy, blocked, error, notice, close, review,
         const selectionKey = `${key}-${row.claim.version}`;
         const selected = selections[selectionKey] ?? [];
         const advance = row.kind === "finance" && row.claim.category !== "overtime";
+        const emptyAdvance = advance && row.claim.expenses.length === 0;
         const selectedAmount = row.kind === "finance" ?
           row.claim.expenses.filter(item => selected.includes(item.id)).reduce((sum, item) => sum + item.amount, 0) : 0;
         const amount = row.kind === "fuel" ? row.claim.amount :
@@ -162,7 +163,10 @@ function ReviewDialog({ rows, name, busy, blocked, error, notice, close, review,
               {row.kind === "finance" && (row.claim.displayHistorical ?? row.claim.historical) ? " · 歴史訂単" : ""}</h3>
             <span>{amount === null && row.kind === "finance" ? `${row.claim.overtimeHours} 小時` : `${amount?.toLocaleString("ja-JP")} JPY`}</span>
           </div>
-          {advance && row.kind === "finance" && <>
+          {emptyAdvance && <p role="status" className="mt-3 text-sm text-amber-800">
+            空申报，无可审核明细。关闭后移出待审核，不计入金额；历史记录保留，不影响其他申报和已入账数据。
+          </p>}
+          {advance && row.kind === "finance" && !emptyAdvance && <>
             <div className="mt-2 overflow-x-auto rounded border border-slate-200 bg-white">
               <table className="w-full min-w-[36rem] table-fixed text-sm">
                 <thead className="bg-slate-100 text-left text-xs text-slate-600"><tr>
@@ -182,18 +186,18 @@ function ReviewDialog({ rows, name, busy, blocked, error, notice, close, review,
           {row.kind === "finance" && row.claim.category === "overtime" &&
             <p className="mt-1 text-xs text-gray-600">批准后替换该日超時小時数，按后台单价重算金額。</p>}
           {row.kind === "fuel" && <p className="mt-1 text-xs text-gray-600">批准后追加到该訂単当天燃油費，不计運転士立替或应発工資。</p>}
-          {(row.kind === "fuel" || row.claim.category !== "overtime") && <PendingPhotos key={`${key}-${row.claim.version}`} row={row} />}
-          <label className="mt-3 block text-xs">审核备注（驳回必填）
+          {!emptyAdvance && (row.kind === "fuel" || row.claim.category !== "overtime") && <PendingPhotos key={`${key}-${row.claim.version}`} row={row} />}
+          {!emptyAdvance && <label className="mt-3 block text-xs">审核备注（驳回必填）
             <input aria-label={`${row.date} ${label(row)}审核备注`} maxLength={500} disabled={busy || blocked}
               className="mt-1 w-full rounded border p-2 text-sm" value={notes[key] ?? ""}
               onChange={event => setNotes(current => ({ ...current, [key]: event.target.value }))} />
-          </label>
+          </label>}
           <div className="mt-2 flex gap-2">
-            <button type="button" disabled={busy || blocked || (advance && !selected.length)} className="rounded bg-emerald-700 px-3 py-2 text-sm text-white disabled:opacity-50"
+            {!emptyAdvance && <button type="button" disabled={busy || blocked || (advance && !selected.length)} className="rounded bg-emerald-700 px-3 py-2 text-sm text-white disabled:opacity-50"
               onClick={() => void review(row, "approved", notes[key] ?? "", advance ? selected : undefined)}>
-              {advance ? "批准所选入账" : "批准入账"}</button>
+              {advance ? "批准所选入账" : "批准入账"}</button>}
             <button type="button" disabled={busy || blocked} className="rounded border border-red-300 px-3 py-2 text-sm text-red-700 disabled:opacity-50"
-              onClick={() => void review(row, "rejected", notes[key] ?? "")}>{advance ? "驳回整份申報" : "驳回移除"}</button>
+              onClick={() => void review(row, "rejected", notes[key] ?? "")}>{emptyAdvance ? "关闭空申报" : advance ? "驳回整份申報" : "驳回移除"}</button>
           </div>
         </section>;
       })}</div>
@@ -252,12 +256,15 @@ export function OrderFinanceReviewProvider({ month, enabled, blocked, onApproved
   }, [month, enabled, revision]);
   async function review(row: OrderReviewRow, decision: "approved" | "rejected", note: string, expenseIds?: string[]) {
     if (lock.current || blocked) return;
+    const closeEmpty = row.kind === "finance" && row.claim.category !== "overtime" &&
+      row.claim.expenses.length === 0 && decision === "rejected";
+    if (closeEmpty) note = "后台关闭空申报，未入账，历史记录保留";
     if (decision === "rejected" && !note.trim()) { setError("驳回時請填写原因，便于運転士重新申報。"); return; }
     if (expenseIds && (row.kind !== "finance" || decision !== "approved" || !expenseIds.length ||
       expenseIds.some(id => !row.claim.expenses.some(item => item.id === id)))) {
       setError("所选明细已变化，請刷新后重试。"); return;
     }
-    if (!window.confirm(decision === "approved" ?
+    if (!window.confirm(closeEmpty ? "确认关闭这笔空申报？仅移出待审核，不计入金额，历史记录保留，不影响其他申报和已入账数据。" : decision === "approved" ?
       `确认${row.date}的${label(row)}${expenseIds ? `所选 ${expenseIds.length} 项` : ""}入账？請核对是否已手工录入相同数据。` :
       "确认驳回整份申報的全部待审核明细（与勾选无关）？不计入金額，保留审核記録，運転士可重新申報。")) return;
     const current = generation.current;
@@ -268,7 +275,8 @@ export function OrderFinanceReviewProvider({ month, enabled, blocked, onApproved
     try {
       const body = row.kind === "fuel" ? { fuelId: row.claim.id, expectedVersion: row.claim.version, decision, note } :
         { assignmentId: row.claim.assignmentId, claimId: row.claim.claimId,
-          category: row.claim.category, expectedVersion: row.claim.version, decision, note, expenseIds };
+          category: row.claim.category, expectedVersion: row.claim.version, decision, note, expenseIds,
+          ...(closeEmpty ? { closeEmpty: true } : {}) };
       const response = await fetch("/api/driver-finance-review", {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: controller.signal,
       });
@@ -299,7 +307,8 @@ export function OrderFinanceReviewProvider({ month, enabled, blocked, onApproved
       }
       setData(previous => previous ? { ...previous, rows: previous.rows.flatMap(item =>
         orderReviewKey(item) === orderReviewKey(row) ? (pending ? [pending] : []) : [item]) } : previous);
-      setNotice(decision === "approved" ? "已批准入账。" : "已驳回并移出待审核区，未计入金額；記録保留，運転士可重新申報。");
+      setNotice(closeEmpty ? "已关闭空申报，未入账；历史记录保留。" :
+        decision === "approved" ? "已批准入账。" : "已驳回并移出待审核区，未计入金額；記録保留，運転士可重新申報。");
       if (decision === "approved") {
         try { await onApproved(controller.signal); }
         catch (cause) {

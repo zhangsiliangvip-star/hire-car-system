@@ -211,6 +211,20 @@ test("order review drawer isolates the order and rejects without booking, removi
   assert.equal(c.approved, 0);
   assert.match(c.states[2], /未计入金額.*記録保留/);
 });
+test("closing an empty advance removes only its pending row and does not refresh booked amounts", async () => {
+  const c = controller();
+  const empty = { ...rows[0], claim: { ...rows[0].claim, claimId: id, expenses: [] } };
+  c.states[0].rows[0] = empty;
+  c.render();
+  await c.props.review(empty, "rejected", "");
+  assert.equal(c.calls.length, 1);
+  assert.equal(c.calls[0].body.closeEmpty, true);
+  assert.equal(c.calls[0].body.claimId, id);
+  assert.equal(c.calls[0].body.expectedVersion, 1);
+  assert.equal(c.states[0].rows.length, 3);
+  assert.equal(c.approved, 0);
+  assert.match(c.states[2], /已关闭空申报/);
+});
 test("approvals use exact claim versions and refresh totals for advances, overtime and daily fuel", async () => {
   for (const row of rows.slice(0, 3)) {
     const c = controller();
@@ -295,6 +309,13 @@ test("drawer shows dates, drivers, details, amounts, overtime and compact photos
   assert.match(html, /批准所选入账/);
   assert.match(html, /驳回整份申報/);
   assert.match(html, /type="checkbox"[^>]*aria-label="选择Parking"/);
+  cursor = 6;
+  const emptyHtml = renderToStaticMarkup(React.createElement(drawer, {
+    ...drawerProps, rows: [{ ...rows[0], claim: { ...rows[0].claim, expenses: [] } }],
+  }));
+  assert.match(emptyHtml, /关闭空申报/);
+  assert.match(emptyHtml, /不计入金额/);
+  assert.doesNotMatch(emptyHtml, /<table|>批准[^<]*<\/button>|驳回整份申報/);
   if (process.env.ORDER_REVIEW_LAYOUT_FILE) {
     const css = readFileSync(new URL("../app/globals.css", import.meta.url), "utf8").replace('@import "tailwindcss";', "");
     writeFileSync(process.env.ORDER_REVIEW_LAYOUT_FILE,

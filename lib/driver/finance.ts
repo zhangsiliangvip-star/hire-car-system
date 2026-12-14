@@ -16,13 +16,16 @@ export const financeSubmissionSchema = z.object({
   historical: z.boolean().optional(),
   category: financeCategorySchema,
   requestId: z.uuid(), expenses: z.array(expenseSchema).max(50),
+  withdraw: z.boolean().optional(),
   overtimeHours: z.number().min(0).max(999).multipleOf(0.01),
 }).strict().refine(value =>
   new Set(value.expenses.map(item => item.id)).size === value.expenses.length &&
   value.expenses.reduce((total, item) => total + item.amount, 0) <= 99999999999999 &&
   (value.category === "overtime" ? value.expenses.length === 0 :
-    value.overtimeHours === 0 && (value.expenses.length > 0 || value.expectedVersion > 0) &&
-      value.expenses.every(item => item.type === value.category)));
+    value.overtimeHours === 0 && (value.expenses.length > 0 ||
+      (value.expectedVersion > 0 && value.withdraw === true)) &&
+      value.expenses.every(item => item.type === value.category)) &&
+  (!value.withdraw || (value.category !== "overtime" && value.expenses.length === 0 && value.expectedVersion > 0)));
 export const financeClaimSchema = z.object({
   claimId: z.uuid().optional(),
   assignmentId: z.uuid(), version: z.number().int().positive(),
@@ -55,10 +58,12 @@ export const financeReviewSchema = z.object({
   category: financeCategorySchema,
   decision: z.enum(["approved", "rejected"]), note: z.string().trim().max(500),
   expenseIds: z.array(z.uuid()).min(1).max(50).optional(),
+  closeEmpty: z.boolean().optional(),
 }).strict().refine(value => (value.decision !== "rejected" || value.note.length > 0) &&
   (value.category === "overtime" || value.claimId !== undefined) &&
   (!value.expenseIds || (value.decision === "approved" && value.category !== "overtime" &&
-    new Set(value.expenseIds).size === value.expenseIds.length)));
+    new Set(value.expenseIds).size === value.expenseIds.length)) &&
+  (!value.closeEmpty || (value.decision === "rejected" && value.category !== "overtime" && !value.expenseIds)));
 export type Expense = z.infer<typeof expenseSchema>;
 export type FinanceData = z.infer<typeof financeDataSchema>;
 export function expenseTotals(expenses: Expense[]) {

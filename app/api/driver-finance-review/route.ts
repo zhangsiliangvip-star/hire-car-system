@@ -55,11 +55,13 @@ export async function POST(request: Request) {
     }
     const parsed = financeReviewSchema.safeParse(body);
     if (!parsed.success) return jsonResponse({ error: "审核内容无效，退回時請填写原因。" }, { status: 400 });
-    const { assignmentId, category, expectedVersion, decision, note, claimId, expenseIds } = parsed.data;
+    const { assignmentId, category, expectedVersion, decision, note, claimId, expenseIds, closeEmpty } = parsed.data;
     if (category !== "overtime" && !claimId) return jsonResponse({ error: "申報标识无效。" }, { status: 400 });
     const args = { target_assignment: assignmentId, expected_version: expectedVersion, decision, note,
       target_category: category };
-    const result = expenseIds && claimId ?
+    const result = closeEmpty && claimId ?
+      await supabase.rpc("close_empty_driver_advance", { target_claim: claimId, expected_version: expectedVersion }) :
+      expenseIds && claimId ?
       await supabase.rpc("review_driver_advance_items", { target_assignment: assignmentId, target_category: category,
         expected_version: expectedVersion, note, target_claim: claimId, selected_expenses: expenseIds }) :
       category === "overtime" ?
@@ -75,7 +77,8 @@ export async function POST(request: Request) {
     const partial = expenseIds ? z.object({ claim: financeClaimSchema, pendingClaim: financeClaimSchema.nullable() }).strict().parse(data) : null;
     const claim = partial ? partial.claim : financeClaimSchema.parse(data);
     if (claim.assignmentId !== assignmentId || claim.category !== category || claim.status !== decision ||
-      claim.version !== expectedVersion + 1 || (category !== "overtime" && claim.claimId !== claimId))
+      claim.version !== expectedVersion + 1 || (category !== "overtime" && claim.claimId !== claimId) ||
+      (closeEmpty && (claim.expenses.length !== 0 || claim.overtimeHours !== 0)))
       throw new Error("Review result does not match request");
     if (expenseIds && (claim.expenses.length !== expenseIds.length ||
       claim.expenses.some(item => !expenseIds.includes(item.id)) ||

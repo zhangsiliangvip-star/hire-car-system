@@ -415,14 +415,21 @@ export default function DriverFinance({ initialDate, initialAssignmentId, initia
     if (trip.date > japanDate() && targetCategory === "overtime") {
       setError("未到用車日期，暂不能申報超時。"); return;
     }
+    const existing = trip.claims.find(item => item.category === targetCategory &&
+      (targetCategory === "overtime" || item.status !== "approved"));
     const content = { assignmentId: trip.assignmentId, historical: trip.historical, category: targetCategory,
-      expectedVersion: trip.claims.find(item => item.category === targetCategory &&
-        (targetCategory === "overtime" || item.status !== "approved"))?.version || 0,
+      expectedVersion: existing?.version || 0,
       expenses: targetCategory === "overtime" ? [] : expenses.filter(item => item.type === targetCategory),
       overtimeHours: targetCategory === "overtime" ? Number(hours || 0) : 0 };
+    const withdrawing = targetCategory !== "overtime" && content.expenses.length === 0;
+    if (withdrawing) {
+      if (existing?.status !== "pending") { setError("请至少添加一条费用明细。"); return; }
+      if (!window.confirm("本次申报已无费用明细。撤回后不再进入后台待审核，不计入金额；历史记录保留，可重新填写提交。")) return;
+    }
     const key = JSON.stringify(content);
     if (pending.current?.key !== key) pending.current = { key, id: createDriverRequestId() };
-    const parsed = financeSubmissionSchema.safeParse({ ...content, requestId: pending.current.id });
+    const parsed = financeSubmissionSchema.safeParse({ ...content, requestId: pending.current.id,
+      ...(withdrawing ? { withdraw: true } : {}) });
     if (!parsed.success) { setError("請填写每条費用明細及正整数金額；超時为0–999小時，最多两位小数。"); return; }
     lock.current = true; setBusy(true); setError(""); setNotice("");
     const current = generation.current;
@@ -434,11 +441,16 @@ export default function DriverFinance({ initialDate, initialAssignmentId, initia
       if (current !== generation.current) return;
       if (!response.ok) throw new Error(result.error || "提交未获确认，請重新打开财务页核对。");
       const claim = financeClaimSchema.parse(result.claim);
+      if (withdrawing && (claim.status !== "rejected" || claim.expenses.length !== 0 ||
+        claim.assignmentId !== content.assignmentId || claim.category !== content.category ||
+        claim.version !== content.expectedVersion + 1 || (existing?.claimId && claim.claimId !== existing.claimId))) {
+        throw new Error("撤回结果未获确认，请刷新核对申报状态。");
+      }
       setData(current => current ? { ...current, trips: current.trips.map(item =>
         item.assignmentId === claim.assignmentId ? { ...item, claims: [
           ...item.claims.filter(value => claim.claimId ? value.claimId !== claim.claimId : value.category !== claim.category), claim,
         ] } : item) } : null);
-      pending.current = null; setNotice(claim.status === "approved"
+      pending.current = null; setNotice(withdrawing ? "已撤回空申报，未入账；历史记录保留，可重新填写提交。" : claim.status === "approved"
         ? `${financeCategoryLabels[claim.category]}已保存并更新訂単当天财务；其他分类可继续填写。`
         : claim.category !== "overtime" && trip.date > japanDate()
           ? `${financeCategoryLabels[claim.category]}已预先填写，待行程完成后由后台确认；暂未计入訂単财务。`
@@ -648,7 +660,12 @@ export default function DriverFinance({ initialDate, initialAssignmentId, initia
         </fieldset>
         {expenses.filter(item => item.type === category).flatMap(item => item.receipts).map((path, index) =>
           <button key={`${path}-${index}`} className="driver-link" value={path} onClick={handleAdvanceReceipt}>查看票据 {index + 1}　</button>)}
-        <button className="driver-button" disabled={busy} value={category} onClick={handleAdvanceSubmit}>{busy ? "正在处理…" : `保存${financeCategoryLabels[category]}并提交`}</button>
+        {!expenses.some(item => item.type === category) && claim?.status !== "pending" &&
+          <p className="driver-muted">请至少添加一条费用明细。</p>}
+        <button className="driver-button" disabled={busy || (!expenses.some(item => item.type === category) && claim?.status !== "pending")}
+          value={category} onClick={handleAdvanceSubmit}>{busy ? "正在处理…" :
+            !expenses.some(item => item.type === category) && claim?.status === "pending"
+              ? "撤回本次申报" : `保存${financeCategoryLabels[category]}并提交`}</button>
       </section>)}
       {trip && <section className="driver-card">
         <h2>超時申報{displayHistorical ? " · 历史訂単" : ""}</h2>

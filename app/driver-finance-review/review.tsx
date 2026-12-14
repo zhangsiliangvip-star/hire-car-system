@@ -63,9 +63,11 @@ export default function Review() {
   }, [month, revision]);
   async function review(row: Row, decision: "approved" | "rejected") {
     if (lock.current) return;
-    const note = notes[rowKey(row)] || "";
+    const emptyAdvance = row.claim.category !== "overtime" && row.claim.expenses.length === 0;
+    if (emptyAdvance && decision === "approved") { setError("空申报不能入账，请关闭空申报。"); return; }
+    const note = emptyAdvance ? "后台关闭空申报，未入账，历史记录保留" : notes[rowKey(row)] || "";
     if (decision === "rejected" && !note.trim()) { setError("退回時請填写原因。"); return; }
-    if (!window.confirm(decision === "approved" ?
+    if (!window.confirm(emptyAdvance ? "确认关闭此空申报？不计入金额，历史记录保留，不影响其他申报和已入账数据。" : decision === "approved" ?
       `确认${financeCategoryLabels[row.claim.category]}入账？仅处理此分类；請核对是否已手工录入相同費用。` : "确认退回给運転士修改？")) return;
     lock.current = true; setBusy(true); setError(""); setNotice("");
     const current = generation.current;
@@ -74,14 +76,20 @@ export default function Review() {
         headers: { "Content-Type": "application/json" }, body: JSON.stringify({
           assignmentId: row.claim.assignmentId, expectedVersion: row.claim.version, decision, note,
           category: row.claim.category, claimId: row.claim.claimId,
+          ...(emptyAdvance ? { closeEmpty: true } : {}),
         }) });
       const data = await response.json();
       if (current !== generation.current) return;
       if (!response.ok) throw new Error(data.error || "审核未获确认。");
       const claim = financeClaimSchema.parse(data.claim);
+      if (emptyAdvance && (claim.claimId !== row.claim.claimId || claim.assignmentId !== row.claim.assignmentId ||
+        claim.category !== row.claim.category || claim.version !== row.claim.version + 1 ||
+        claim.status !== "rejected" || claim.expenses.length !== 0 || claim.overtimeHours !== 0)) {
+        throw new Error("关闭结果未获确认，请刷新核对申报状态。");
+      }
       setRows(items => items.map(item => claim.claimId ? item.claim.claimId === claim.claimId ? { ...item, claim } : item :
         item.claim.assignmentId === claim.assignmentId && item.claim.category === claim.category ? { ...item, claim } : item));
-      setNotice("处理成功。");
+      setNotice(emptyAdvance ? "已关闭空申报，未入账；历史记录保留。" : "处理成功。");
     } catch (cause) { if (current === generation.current) { console.error("Finance review failed.", cause); setError(cause instanceof Error ? cause.message : "审核失败。"); } }
     finally { if (current === generation.current) { lock.current = false; setBusy(false); } }
   }
@@ -137,6 +145,7 @@ export default function Review() {
     {rows.map(row => {
       const totals = expenseTotals(row.claim.expenses);
       const key = rowKey(row);
+      const emptyAdvance = row.claim.category !== "overtime" && row.claim.expenses.length === 0;
       return <section className="driver-card" key={key}>
         <h2>{row.date} · {row.driverName}{(row.claim.displayHistorical ?? row.claim.historical) ? " · 歴史訂単" : ""}</h2><p>{row.pickup} → {row.destination}</p>
         <h3>{financeCategoryLabels[row.claim.category]}</h3>
@@ -147,11 +156,16 @@ export default function Review() {
           {item.receipts.map((path, index) => <button key={path} className="driver-link" onClick={() => void viewReceipt(path)}>票据 {index + 1}　</button>)}
         </div>)}
         {row.claim.status === "pending" ? <>
-          <label className="driver-field">审核备注（退回必填）<input maxLength={500}
+          {!emptyAdvance && <label className="driver-field">审核备注（退回必填）<input maxLength={500}
             value={notes[key] || ""} disabled={busy}
-            onChange={event => setNotes(current => ({ ...current, [key]: event.target.value }))} /></label>
-          <button className="driver-button" disabled={busy} onClick={() => void review(row, "approved")}>确认并入账</button>
-          <button className="driver-button driver-secondary" disabled={busy} onClick={() => void review(row, "rejected")}>退回修改</button>
+            onChange={event => setNotes(current => ({ ...current, [key]: event.target.value }))} /></label>}
+          {emptyAdvance ? <>
+            <p className="driver-muted">空申报，无可审核明细。关闭后移出待审核，不计入金额；历史记录保留。</p>
+            <button className="driver-button driver-secondary" disabled={busy} onClick={() => void review(row, "rejected")}>关闭空申报</button>
+          </> : <>
+            <button className="driver-button" disabled={busy} onClick={() => void review(row, "approved")}>确认并入账</button>
+            <button className="driver-button driver-secondary" disabled={busy} onClick={() => void review(row, "rejected")}>退回修改</button>
+          </>}
         </> : <p className="driver-muted">{row.claim.reviewNote}</p>}
       </section>;
     })}

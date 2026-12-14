@@ -267,6 +267,26 @@ test("review forwards strict decision and version, requires reason on rejection"
   }
   assert.equal((await handler({ admin: true, error: { code: "40001" } }).POST(request(decision))).status, 409);
 });
+test("closing empty claims uses its guarded RPC and validates the returned claim", async () => {
+  const decision = { assignmentId: id, claimId: id, category: "company", expectedVersion: 1,
+    decision: "rejected", note: "关闭空申报", closeEmpty: true };
+  const closed = { ...claim, claimId: id, status: "rejected", version: 2, expenses: [] };
+  const h = handler({ admin: true, result: closed });
+  assert.equal((await h.POST(request(decision, undefined, undefined, true))).status, 200);
+  assert.equal(h.calls[0].name, "close_empty_driver_advance");
+  assert.deepEqual(JSON.parse(JSON.stringify(h.calls[0].args)), { target_claim: id, expected_version: 1 });
+  for (const result of [{ ...closed, expenses: [expense] }, { ...closed, status: "approved" },
+    { ...closed, claimId: id.replace(/1$/, "2") }]) {
+    const invalid = handler({ admin: true, result });
+    assert.equal((await invalid.POST(request(decision, undefined, undefined, true))).status, 503);
+  }
+  for (const patch of [{ decision: "approved" }, { category: "overtime" }, { expenseIds: [id] }]) {
+    const invalid = handler({ admin: true });
+    assert.equal((await invalid.POST(request({ ...decision, ...patch }, undefined, undefined, true))).status, 400);
+    assert.equal(invalid.calls.length, 0);
+  }
+});
+
 test("selected review accepts unique advance items only and verifies both returned claims", async () => {
   const second = id.replace(/1$/, "2");
   const decision = { assignmentId: id, claimId: id, category: "company", expectedVersion: 1,
@@ -714,6 +734,35 @@ test("advance entries distinguish submitted review states from new unsent drafts
   assert.match(html, /finance-status-approved/);
   assert.ok(html.indexOf("finance-status-approved") < html.indexOf("＋添加社報立替明細"));
 });
+test("empty pending advances require withdrawal confirmation, while empty new advances cannot submit", async () => {
+  for (const confirmed of [false, true]) {
+    const calls = [];
+    const h = renderFinance({ status: "pending", confirm: message => {
+      assert.match(message, /撤回.*历史记录保留/);
+      return confirmed;
+    }, fetch: async (_url, init) => {
+      calls.push(JSON.parse(init.body));
+      return Response.json({ claim: { ...claim, status: "rejected", expenses: [], version: 2 } });
+    } });
+    h.states[4] = [];
+    h.render();
+    const button = h.buttons.find(button => button.children === "撤回本次申报");
+    assert.equal(button.disabled, false);
+    button.onClick({ currentTarget: { value: "company" } });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(calls.length, confirmed ? 1 : 0);
+    if (confirmed) {
+      assert.equal(calls[0].withdraw, true);
+      assert.equal(calls[0].expectedVersion, 1);
+      assert.match(h.render(), /已撤回空申报/);
+    }
+  }
+  const h = renderFinance();
+  h.states[4] = [];
+  h.render();
+  assert.equal(h.buttons.find(button => button.children === "保存社報立替并提交").disabled, true);
+  assert.match(h.render(), /至少添加一条/);
+});
 test("expense detail and amount share a compact left-to-right row", () => {
   const { html } = renderFinance();
   assert.match(html, /class="finance-expense-row"><label[^>]*>明細<input[^>]*><\/label><label[^>]*>金額（JPY）<input[^>]*><\/label><\/div>/);
@@ -802,7 +851,8 @@ test("admin review separates notes, requests, and state updates by category on t
     "@/lib/driver/finance": finance, "@/lib/driver/fuel": fuel, "@/lib/driver/orders": {}, "@/lib/supabase/browser": {},
   }, { window: { confirm: () => true }, fetch: async (_url, init) => {
     const body = JSON.parse(init.body); calls.push(body);
-    return Response.json({ claim: { ...claim, status: "approved", version: 2 } });
+    return Response.json({ claim: { ...claim, status: body.closeEmpty ? "rejected" : "approved", version: 2,
+      ...(body.closeEmpty ? { expenses: [] } : {}) } });
   } }).default;
   renderToStaticMarkup(React.createElement(Component));
   buttons.filter(button => button.children === "确认并入账")[0].onClick();
@@ -811,6 +861,17 @@ test("admin review separates notes, requests, and state updates by category on t
   assert.equal(calls[0].note, "Company note");
   assert.equal(states[1][0].claim.status, "approved");
   assert.equal(states[1][1].claim.status, "pending");
+  states[1] = [{ ...rows[0], claim: { ...claim, expenses: [] } }];
+  cursor = 0; buttons.length = 0;
+  const emptyHtml = renderToStaticMarkup(React.createElement(Component));
+  assert.match(emptyHtml, /关闭空申报/);
+  assert.equal(buttons.some(button => button.children === "确认并入账"), false);
+  buttons.find(button => button.children === "关闭空申报").onClick();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls[1].closeEmpty, true);
+  assert.equal(calls[1].expectedVersion, 1);
+  assert.equal(states[1][0].claim.status, "rejected");
+  assert.match(states[3], /已关闭空申报/);
 });
 test("pending, approved and rejected claims remain editable with save and receipt controls", () => {
   for (const status of ["pending", "approved", "rejected"]) {
@@ -823,7 +884,9 @@ test("pending, approved and rejected claims remain editable with save and receip
 });
 
 test("correction schemas permit clearing existing advances/fuel but not empty initial submissions", () => {
-  assert.equal(finance.financeSubmissionSchema.safeParse({ ...command, expectedVersion: 2, expenses: [] }).success, true);
+  assert.equal(finance.financeSubmissionSchema.safeParse({ ...command, expectedVersion: 2, expenses: [] }).success, false);
+  assert.equal(finance.financeSubmissionSchema.safeParse({ ...command, expectedVersion: 2, expenses: [], withdraw: true }).success, true);
+  assert.equal(finance.financeSubmissionSchema.safeParse({ ...command, withdraw: true }).success, false);
   assert.equal(finance.financeSubmissionSchema.safeParse({ ...command, expenses: [] }).success, false);
   assert.equal(fuel.fuelSubmissionSchema.safeParse({ ...fuelCommand, fuelId: id, expectedVersion: 2, amount: 0 }).success, true);
   assert.equal(fuel.fuelSubmissionSchema.safeParse({ ...fuelCommand, amount: 0 }).success, false);
