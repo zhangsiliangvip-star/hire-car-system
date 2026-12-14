@@ -43,6 +43,7 @@ import type {
   VehicleStatus,
 } from "@/lib/domain";
 import { buildApiErrorMessage, readJsonSafely } from "@/lib/api-client";
+import { confirmOrderDateRange } from "@/lib/order-date-range";
 import { flightTrackingEnabled } from "@/lib/flight-tracking";
 import { usePersistedCollection } from "@/lib/use-persisted-collection";
 import { createClient as createSupabaseClient } from "@/lib/supabase/browser";
@@ -1260,12 +1261,12 @@ export default function Home() {
     origin: "reservation" | "finance" | "finance-batch";
     month: string;
   } | null>(null);
-  async function finishDialogSave(saves: Promise<boolean>[], close: () => void) {
+  async function finishDialogSave(saves: Promise<boolean>[], close: () => void, showFailureAlert = true) {
     dialogSavingRef.current = true;
     setDialogSaving(true);
     try {
       if ((await Promise.all(saves)).every(Boolean)) close();
-      else alert("保存未获服务器确认，窗口和输入内容已保留。請检查保存错误，重新载入后核对数据。");
+      else if (showFailureAlert) alert("保存未获服务器确认，窗口和输入内容已保留。請检查保存错误，重新载入后核对数据。");
     } catch (error) {
       console.error("Dialog save confirmation failed.", error);
       setPersistenceError(error instanceof Error ? error.message : "无法确认保存结果。");
@@ -1450,6 +1451,7 @@ export default function Home() {
   const [showForm, setShowForm] = useState(false);
   const [pendingOrderConflicts, setPendingOrderConflicts] = useState<OrderConflict<Order>[]>([]);
   const [showOrderDateDiscard, setShowOrderDateDiscard] = useState(false);
+  const [orderFormError, setOrderFormError] = useState("");
   const [showBatchOrderForm, setShowBatchOrderForm] = useState(false);
   const [batchOrderInput, setBatchOrderInput] = useState("");
   const [batchOrderDate, setBatchOrderDate] = useState("");
@@ -1552,7 +1554,8 @@ export default function Home() {
   const calendarUndoInProgressRef = useRef(false);
   const applyingCalendarUndoUpdateRef = useRef(false);
   const setOrders = useCallback(
-    (action: Order[] | ((previousOrders: Order[]) => Order[]), protectOrderDateRange = false) => {
+    (action: Order[] | ((previousOrders: Order[]) => Order[]), protectOrderDateRange = false,
+      rangeConfirmation?: { orderId: string; token: string }) => {
       let nextUndo: { before: Order[]; after: Order[] } | null = null;
       let clearUndo = false;
       updateOrders((previousOrders) => {
@@ -1567,7 +1570,7 @@ export default function Home() {
           }
         }
         return nextOrders;
-      }, { protectOrderDateRange });
+      }, { protectOrderDateRange, rangeConfirmation });
       if (clearUndo) {
         calendarUndoRef.current = null;
         setCanUndoCalendarAction(false);
@@ -5012,6 +5015,7 @@ export default function Home() {
   }
 
   function closeForm() {
+    setOrderFormError("");
     setShowOrderDateDiscard(false);
     setDriverSelectionTarget(null);
     setShowForm(false);
@@ -5039,8 +5043,9 @@ export default function Home() {
     setForm(nextForm);
   }
 
-  function addOrder(skipConflictCheck = false, discardExcludedData = false) {
+  async function addOrder(skipConflictCheck = false, discardExcludedData = false) {
     if (dialogSavingRef.current) return;
+    setOrderFormError("");
     const excludedDataDates = getExcludedOrderDataDates(form, orderDateRange.current);
     if (excludedDataDates.length && !discardExcludedData) {
       setShowOrderDateDiscard(true);
@@ -5140,6 +5145,23 @@ export default function Home() {
       }
     }
 
+    let rangeConfirmation: { orderId: string; token: string } | undefined;
+    if (previousOrder && (savedForm.date > previousOrder.date || savedForm.endDate < previousOrder.endDate)) {
+      dialogSavingRef.current = true;
+      setDialogSaving(true);
+      try {
+        const confirmed = await confirmOrderDateRange(previousOrder.id, savedForm.date, savedForm.endDate, message => window.confirm(message));
+        if (!confirmed) return;
+        rangeConfirmation = confirmed;
+      } catch (error) {
+        console.error("Order range confirmation failed.", error);
+        setOrderFormError(error instanceof Error ? error.message : "无法核对日期关联记录，本次未保存。");
+        return;
+      } finally {
+        dialogSavingRef.current = false;
+        setDialogSaving(false);
+      }
+    }
     if (editingOrderId === null) {
       const id = createId();
       setOrders((currentOrders) => [
@@ -5154,10 +5176,10 @@ export default function Home() {
             ? { id: order.id, ...savedForm }
             : order,
         ),
-      true);
+      true, rangeConfirmation);
     }
 
-    return finishDialogSave([waitForOrders()], closeForm);
+    return finishDialogSave([waitForOrders()], closeForm, false);
   }
 
   function requestOrderDeletion(order: Order) {
@@ -9853,6 +9875,9 @@ export default function Home() {
               </button>
             </div>
 
+            {(orderFormError || persistenceError) && <p role="alert" className="mb-4 whitespace-pre-line rounded border border-red-300 bg-red-50 p-3 text-sm text-red-800">
+              {orderFormError || persistenceError} 窗口和输入内容已保留。
+            </p>}
             <div className="editor-fields editor-fields--order">
               {/* 訂単名称 */}
               <label className="block text-sm font-medium">
@@ -10343,7 +10368,7 @@ export default function Home() {
             <div id="order-date-discard-description" className="mt-3 space-y-3 text-sm text-gray-700">
               <p>以下日期已不在订单范围内：{excludedOrderDataDates.join("、")}。</p>
               <p>放弃后，这些日期的行程、车费、司机、工资、立替及其他订单每日明细和休运标记将被移除，保留日期的数据不变。</p>
-              <p>关联派单、司机申报、油费及小票不会被此操作清除；如存在关联记录，系统仍会阻止保存。保存失败时原草稿保留，可恢复日期后处理。</p>
+              <p>保存前将检查关联记录。有派单时需要确认撤销；有未入账申报时还需额外确认取消。原执行历史、申报明细和小票保留。已入账燃油、立替或无法安全处理的账目仍会阻止保存；失败时原草稿保留。</p>
             </div>
             <div className="mt-5 flex flex-wrap justify-end gap-3">
               <button type="button" autoFocus className="rounded border px-4 py-2"

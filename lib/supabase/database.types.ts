@@ -240,6 +240,8 @@ export type Database = {
       review_driver_finance: { Args: { target_assignment: string; target_category: string; expected_version: number; decision: string; note: string }; Returns: Json };
       review_driver_advance: { Args: { target_assignment: string; target_category: string; expected_version: number; decision: string; note: string; target_claim: string }; Returns: Json };
       close_empty_driver_advance: { Args: { target_claim: string; expected_version: number }; Returns: Json };
+      order_date_range_preview: { Args: { target_order: string; start_date: string; end_date: string }; Returns: Json };
+      save_order_date_range: { Args: { entry: Json; confirmation: string }; Returns: Json };
       review_driver_advance_items: { Args: { target_assignment: string; target_category: string; expected_version: number; note: string; target_claim: string; selected_expenses: string[] }; Returns: Json };
       allocate_invoice_number: {
         Args: { p_order_id: string; p_company_id: string };
