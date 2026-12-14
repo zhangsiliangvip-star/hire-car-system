@@ -1192,7 +1192,7 @@ test("all dashboard modal backdrops are inert and cancel buttons are removed", (
     ts.forEachChild(node, visit);
   };
   visit(ast);
-  assert.equal(overlays.length, 16);
+  assert.equal(overlays.length, 17);
   for (const [start, end, closing] of [
     ["function importBatchOrders()", "function openNewDriver()", "setShowBatchOrderForm(false)"],
     ["function saveDriver()", "function deleteDriver(", "setShowDriverForm(false)"],
@@ -3119,6 +3119,7 @@ test("editing date boundaries retains dated values and protects excluded data", 
     shiftDateKey: (date, offset) => new Date(new Date(`${date}T00:00:00Z`).getTime() + offset * 86400000).toISOString().slice(0, 10),
     getServiceDriver: (order, date) => order.financeByDate[date]?.driver ?? order.driver ?? "",
     orderDateRange: { current: { date: "2027-01-05", endDate: "2027-01-06" } },
+    setShowOrderDateDiscard() {},
   };
   context.setForm = next => { context.form = next; };
   vm.createContext(context);
@@ -3152,6 +3153,32 @@ test("editing date boundaries retains dated values and protects excluded data", 
   assert.deepEqual(plain(context.getExcludedOrderDataDates(context.form, context.orderDateRange.current)), ["2027-01-04"]);
   context.form.financeByDate["2027-01-04"] = { ...empty, driverPaymentType: "wage" };
   assert.deepEqual(plain(context.getExcludedOrderDataDates(context.form, context.orderDateRange.current)), ["2027-01-04"]);
+  context.form.offDates = ["2027-01-04", "2027-01-06"];
+  const before = plain(context.form);
+  const retained = context.getOrderRangeDraft(context.form);
+  assert.deepEqual(Object.keys(retained.financeByDate), ["2027-01-05", "2027-01-06"]);
+  assert.equal(retained.orderPrice, 300);
+  assert.deepEqual(plain(retained.offDates), ["2027-01-06"]);
+  assert.deepEqual(plain(context.form), before, "discard preparation preserves the original draft");
+  context.form.date = "2027-01-06";
+  const shortened = context.getOrderRangeDraft(context.form);
+  assert.equal(shortened.orderPrice, 200);
+  assert.equal(shortened.financeByDate["2027-01-06"].tripSummary, "second");
+  const saveStart = source.indexOf("  function addOrder(");
+  const gate = source.slice(saveStart, source.indexOf("    if (editingOrderId !== null", saveStart));
+  context.dialogSavingRef = { current: false };
+  const dialogs = [];
+  context.setShowOrderDateDiscard = visible => dialogs.push(visible);
+  vm.runInContext(ts.transpileModule(`${gate}\nreturn rangeDraft;\n}`, {
+    compilerOptions: { target: ts.ScriptTarget.ES2020 },
+  }).outputText, context);
+  assert.equal(context.addOrder(), undefined);
+  assert.deepEqual(dialogs, [true], "saving excluded data requires explicit confirmation");
+  const draftBeforeConfirmation = plain(context.form);
+  assert.equal(context.addOrder(false, true).orderPrice, 200);
+  assert.deepEqual(plain(context.form), draftBeforeConfirmation, "confirmation does not erase drafts before server success");
+  const save = source.slice(saveStart, source.indexOf("  function requestOrderDeletion(", saveStart));
+  assert.match(save, /,\s*true\);/, "confirmed saves still use server date-range protection");
 });
 
 test("daily itinerary includes independent drivers and payment shortcuts while default driver fills service days", () => {
