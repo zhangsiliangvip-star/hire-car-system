@@ -54,7 +54,9 @@ export function usePersistedCollection<T extends Identified>(
     return true;
   }, [collection]);
 
-  const updateItems = useCallback((action: SetStateAction<T[]>, options?: { protectOrderDateRange?: boolean }) => {
+  const updateItems = useCallback((action: SetStateAction<T[]>, options?: {
+    protectOrderDateRange?: boolean; rangeConfirmation?: { orderId: string; token: string };
+  }) => {
     const previous = itemsRef.current;
     const requested = typeof action === "function" ? action(previous) : action;
     if (requested === previous) return;
@@ -107,7 +109,8 @@ export function usePersistedCollection<T extends Identified>(
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ collection, upsert: upsert.map(withoutOperation), deleteIds, deletePassword,
             ...(collection === "orders" ? { expectedVersions,
-              ...(options?.protectOrderDateRange ? { protectDateRange: true } : {}) } : {}) }),
+              ...(options?.protectOrderDateRange ? { protectDateRange: true } : {}),
+              ...(options?.rangeConfirmation ? { rangeConfirmation: options.rangeConfirmation } : {}) } : {}) }),
         });
         const result = await readJsonSafely(response);
         if (!response.ok) {

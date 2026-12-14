@@ -630,6 +630,7 @@ test("accounting uses exact new import batches but preserves historical same-day
 
 test("orders API validates and round-trips persistent batch metadata", async () => {
   let stored = null;
+  let rpcName = "save_orders_if_unchanged";
   let failure = null;
   let metadataReads = 0;
   const query = {
@@ -644,9 +645,11 @@ test("orders API validates and round-trips persistent batch metadata", async () 
       getAuthenticatedProfile: async () => ({
         profile: { role: "user", regionId: region },
         supabase: { rpc: async (name, args) => {
-          assert.equal(name, "save_orders_if_unchanged");
-          assert.deepEqual(plain(args.entries[0].version), operation);
-          if (!failure) stored = args.entries[0].row;
+          assert.equal(name, rpcName);
+          const entry = name === "save_order_date_range" ? args.entry : args.entries[0];
+          if (name === "save_order_date_range") assert.equal(args.confirmation, "a".repeat(32));
+          assert.deepEqual(plain(entry.version), operation);
+          if (!failure) stored = entry.row;
           return { data: failure ? null : [{ id, last_operation: operation }], error: failure };
         }, from: (table) => {
           const tableQuery = { ...query, range: () => table === "orders" ? [stored] : [] };
@@ -671,11 +674,25 @@ test("orders API validates and round-trips persistent batch metadata", async () 
     status: "仮予約", notes: "", driver: "", orderSource: "", company: "", salesRep: "",
     invoiceStatus: "未完成", invoiceSentDate: "",
   };
-  const post = (entry) => route.POST({ json: async () => ({
+  const post = (entry, options = {}) => route.POST({ json: async () => ({
     collection: "orders", upsert: [entry], expectedVersions: [{ id, exists: true, version: operation }],
     deleteIds: [], deletePassword: "",
+    ...options,
   }) });
   assert.equal((await post(order)).status, 200);
+  rpcName = "save_order_date_range";
+  const confirmation = { orderId: id, token: "a".repeat(32) };
+  assert.equal((await post(order, { protectDateRange: true, rangeConfirmation: confirmation })).status, 200);
+  assert.equal((await post(order, { rangeConfirmation: confirmation })).status, 400);
+  assert.equal((await post(order, { protectDateRange: true, rangeConfirmation: { ...confirmation, orderId: region } })).status, 400);
+  failure = { code: "PT409", message: "ORDER_RANGE_BOOKED" };
+  const booked = await post(order, { protectDateRange: true, rangeConfirmation: confirmation });
+  assert.equal(booked.status, 409);
+  assert.match(booked.data.error, /已入账/);
+  failure = { code: "PT409", message: "ORDER_RANGE_CHANGED" };
+  assert.match((await post(order, { protectDateRange: true, rangeConfirmation: confirmation })).data.error, /确认后已变化/);
+  failure = null;
+  rpcName = "save_orders_if_unchanged";
   assert.equal((await route.POST({ json: async () => ({
     collection: "orders", upsert: [order], deleteIds: [], deletePassword: "",
   }) })).status, 409);
@@ -3109,12 +3126,12 @@ test("reservation daily summary and fares share accounting data and preserve leg
   assert.match(source, /financeByDate: shiftFinanceDates\(changeOrderVehicle\(order, target, true\)\.financeByDate, dateOffset\)/);
 });
 
-test("editing date boundaries retains dated values and protects excluded data", () => {
+test("editing date boundaries retains dated values and protects excluded data", async () => {
   const source = fs.readFileSync(path.join(root, "app\\page.tsx"), "utf8");
   const defaults = source.match(/const emptyOrderFinance: OrderFinance = \{[\s\S]*?\n\};/)[0];
   const amounts = source.slice(source.indexOf("function getOrderFinanceAmount("), source.indexOf("function getDriverOvertimeFee("));
   const helpers = source.slice(source.indexOf("function getOrderDateKeys("), source.indexOf("function getOrderFinanceForOrder("));
-  const adjustment = source.slice(source.indexOf("  function changeOrderDates("), source.indexOf("  function addOrder(", source.indexOf("  function changeOrderDates(")));
+  const adjustment = source.slice(source.indexOf("  function changeOrderDates("), source.indexOf("  async function addOrder(", source.indexOf("  function changeOrderDates(")));
   const context = {
     shiftDateKey: (date, offset) => new Date(new Date(`${date}T00:00:00Z`).getTime() + offset * 86400000).toISOString().slice(0, 10),
     getServiceDriver: (order, date) => order.financeByDate[date]?.driver ?? order.driver ?? "",
@@ -3164,21 +3181,22 @@ test("editing date boundaries retains dated values and protects excluded data", 
   const shortened = context.getOrderRangeDraft(context.form);
   assert.equal(shortened.orderPrice, 200);
   assert.equal(shortened.financeByDate["2027-01-06"].tripSummary, "second");
-  const saveStart = source.indexOf("  function addOrder(");
+  const saveStart = source.indexOf("  async function addOrder(");
   const gate = source.slice(saveStart, source.indexOf("    if (editingOrderId !== null", saveStart));
   context.dialogSavingRef = { current: false };
+  context.setOrderFormError = () => {};
   const dialogs = [];
   context.setShowOrderDateDiscard = visible => dialogs.push(visible);
   vm.runInContext(ts.transpileModule(`${gate}\nreturn rangeDraft;\n}`, {
     compilerOptions: { target: ts.ScriptTarget.ES2020 },
   }).outputText, context);
-  assert.equal(context.addOrder(), undefined);
+  assert.equal(await context.addOrder(), undefined);
   assert.deepEqual(dialogs, [true], "saving excluded data requires explicit confirmation");
   const draftBeforeConfirmation = plain(context.form);
-  assert.equal(context.addOrder(false, true).orderPrice, 200);
+  assert.equal((await context.addOrder(false, true)).orderPrice, 200);
   assert.deepEqual(plain(context.form), draftBeforeConfirmation, "confirmation does not erase drafts before server success");
   const save = source.slice(saveStart, source.indexOf("  function requestOrderDeletion(", saveStart));
-  assert.match(save, /,\s*true\);/, "confirmed saves still use server date-range protection");
+  assert.match(save, /,\s*true, rangeConfirmation\);/, "confirmed saves still use server date-range protection");
 });
 
 test("daily itinerary includes independent drivers and payment shortcuts while default driver fills service days", () => {

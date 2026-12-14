@@ -224,6 +224,7 @@ const mutationSchema = z.discriminatedUnion("collection", [
     collection: z.literal("orders"),
     upsert: z.array(orderSchema).max(500),
     protectDateRange: z.boolean().optional(),
+    rangeConfirmation: z.object({ orderId: idSchema, token: z.string().regex(/^[a-f0-9]{32}$/) }).strict().optional(),
     expectedVersions: z.array(z.object({
       id: idSchema,
       exists: z.boolean(),
@@ -238,7 +239,10 @@ const mutationSchema = z.discriminatedUnion("collection", [
   }).strict().refine(value =>
     value.expectedVersions.length === value.upsert.length &&
     new Set(value.expectedVersions.map(item => item.id)).size === value.upsert.length &&
-    value.upsert.every(item => value.expectedVersions.some(version => version.id === item.id))),
+    value.upsert.every(item => value.expectedVersions.some(version => version.id === item.id)) &&
+    (!value.rangeConfirmation || (value.protectDateRange === true && value.upsert.length === 1 &&
+      value.deleteIds.length === 0 && value.upsert[0].id === value.rangeConfirmation.orderId &&
+      value.expectedVersions[0]?.exists === true))),
   z.object({
     collection: z.literal("drivers"),
     upsert: z.array(driverSchema).max(500),
@@ -772,13 +776,13 @@ async function applyMutation(
   if (mutation.collection === "orders") {
     if (mutation.upsert.length) {
       const versions = new Map(mutation.expectedVersions.map(version => [version.id, version]));
-      const { data, error } = await supabase.rpc(
-        mutation.protectDateRange ? "save_orders_if_unchanged_v2" : "save_orders_if_unchanged", {
-        entries: mutation.upsert.map(order => {
+      const entries = mutation.upsert.map(order => {
           const version = versions.get(order.id)!;
           return { row: toOrderRow(order), exists: version.exists, version: version.version };
-        }),
-      });
+        });
+      const { data, error } = mutation.rangeConfirmation
+        ? await supabase.rpc("save_order_date_range", { entry: entries[0], confirmation: mutation.rangeConfirmation.token })
+        : await supabase.rpc(mutation.protectDateRange ? "save_orders_if_unchanged_v2" : "save_orders_if_unchanged", { entries });
       if (error) throw error;
       saved = toSavedOperations(z.array(z.object({ id: idSchema, last_operation: z.unknown() })).parse(data));
     }
@@ -1158,6 +1162,14 @@ export async function POST(request: Request) {
     }
     if (error instanceof OrderReceiptCleanupError) {
       return jsonResponse({ error: error.message }, { status: 500 });
+    }
+    if (typeof error === "object" && error !== null && "code" in error && error.code === "PT409" &&
+      "message" in error && error.message === "ORDER_RANGE_BOOKED") {
+      return jsonResponse({ error: "移出日期存在已入账或无法安全取消的账目，本次未保存。请先处理账目并重新核对日期。" }, { status: 409 });
+    }
+    if (typeof error === "object" && error !== null && "code" in error && error.code === "PT409" &&
+      "message" in error && error.message === "ORDER_RANGE_CHANGED") {
+      return jsonResponse({ error: "派单或申报在确认后已变化，本次未保存。请保留草稿，重新载入并核对后再确认。" }, { status: 409 });
     }
     if (typeof error === "object" && error !== null && "code" in error && error.code === "PT409" &&
       "message" in error && error.message === "ORDER_RANGE_HAS_RECORDS") {
