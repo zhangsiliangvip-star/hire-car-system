@@ -865,6 +865,15 @@ function getExcludedOrderDataDates(order: OrderDraft, reference: Pick<Order, "da
   return [...dates].sort();
 }
 
+function getOrderRangeDraft(draft: OrderDraft): OrderDraft {
+  const financeByDate = Object.fromEntries(Object.entries(draft.financeByDate)
+    .filter(([date]) => date >= draft.date && date <= draft.endDate));
+  return { ...draft, financeByDate,
+    orderPrice: Object.keys(financeByDate).length === Object.keys(draft.financeByDate).length
+      ? draft.orderPrice : sumDailyFares(financeByDate),
+    offDates: draft.offDates.filter(date => date >= draft.date && date <= draft.endDate) };
+}
+
 function updateReservationFinance(
   draft: OrderDraft,
   date: string,
@@ -1440,6 +1449,7 @@ export default function Home() {
   const [vehicleMonthlyFinanceError, setVehicleMonthlyFinanceError] = useState("");
   const [showForm, setShowForm] = useState(false);
   const [pendingOrderConflicts, setPendingOrderConflicts] = useState<OrderConflict<Order>[]>([]);
+  const [showOrderDateDiscard, setShowOrderDateDiscard] = useState(false);
   const [showBatchOrderForm, setShowBatchOrderForm] = useState(false);
   const [batchOrderInput, setBatchOrderInput] = useState("");
   const [batchOrderDate, setBatchOrderDate] = useState("");
@@ -5002,6 +5012,7 @@ export default function Home() {
   }
 
   function closeForm() {
+    setShowOrderDateDiscard(false);
     setDriverSelectionTarget(null);
     setShowForm(false);
     setDriverSelectionTarget(null);
@@ -5012,6 +5023,7 @@ export default function Home() {
   }
 
   function changeOrderDates(date: string, endDate: string) {
+    setShowOrderDateDiscard(false);
     const previousDates = new Set(getOrderDateKeys(form));
     const nextForm = { ...form, date, endDate, financeByDate: getReservationFinance(form) };
     for (const day of getOrderDateKeys(nextForm)) {
@@ -5027,13 +5039,15 @@ export default function Home() {
     setForm(nextForm);
   }
 
-  function addOrder(skipConflictCheck = false) {
+  function addOrder(skipConflictCheck = false, discardExcludedData = false) {
     if (dialogSavingRef.current) return;
     const excludedDataDates = getExcludedOrderDataDates(form, orderDateRange.current);
-    if (excludedDataDates.length) {
-      alert(`日期范围外仍有数据：${excludedDataDates.join("、")}。請恢复日期并先处理这些数据。`);
+    if (excludedDataDates.length && !discardExcludedData) {
+      setShowOrderDateDiscard(true);
       return;
     }
+    setShowOrderDateDiscard(false);
+    const rangeDraft = getOrderRangeDraft(form);
     if (editingOrderId !== null && !orders.some((order) => order.id === editingOrderId)) {
       alert("预约已削除，請关闭窗口后重新操作。");
       return;
@@ -5075,9 +5089,9 @@ export default function Home() {
 
 
     if (getOrderDateKeys(form).length === 0 ||
-      !Number.isSafeInteger(form.orderPrice) || form.orderPrice < 0 ||
-      form.orderPrice > 99_999_999_999_999 ||
-      !Object.values(form.financeByDate).every((finance) =>
+      !Number.isSafeInteger(rangeDraft.orderPrice) || rangeDraft.orderPrice < 0 ||
+      rangeDraft.orderPrice > 99_999_999_999_999 ||
+      !Object.values(rangeDraft.financeByDate).every((finance) =>
         Number.isSafeInteger(finance.dailyFare) && finance.dailyFare >= 0 &&
         finance.dailyFare <= 99_999_999_999_999 && finance.tripSummary.length <= 1000 &&
         [finance.driverWage, finance.companyAdvanceCompanyReport, finance.externalDriverFee ?? 0].every(amount =>
@@ -5088,11 +5102,9 @@ export default function Home() {
       return;
     }
     const savedForm: OrderDraft = {
-      ...form,
+      ...rangeDraft,
       vehiclePlate: formVehicle ? formVehicle.plate : form.vehiclePlate,
       flightNumber: form.flightNumber.trim().toUpperCase().replace(/\s+/g, ""),
-      financeByDate: Object.fromEntries(Object.entries(form.financeByDate)
-        .filter(([date]) => date >= form.date && date <= form.endDate)),
       driver: form.driver.trim(),
       orderSource: form.orderSource.trim(),
       company: form.company.trim(),
@@ -9928,7 +9940,7 @@ export default function Home() {
                 已移出日期：{removedOrderDates.slice(0, 5).join("、")}
                 {removedOrderDates.length > 5 ? ` 等${removedOrderDates.length}天` : ""}。
                 {excludedOrderDataDates.length > 0
-                  ? `其中${excludedOrderDataDates.join("、")}有数据，請恢复日期并先处理，否则无法保存。`
+                  ? `其中${excludedOrderDataDates.join("、")}有数据；保存时可返回修改或确认放弃移出日期的明细。有关联记录时仍会阻止保存。`
                   : "如有关联申报等记录，保存时也会检查。"}
               </p>}
 
@@ -10315,6 +10327,31 @@ export default function Home() {
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {showForm && showOrderDateDiscard && (
+        <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/50 p-4">
+          <section role="dialog" aria-modal="true" aria-labelledby="order-date-discard-title"
+            aria-describedby="order-date-discard-description"
+            className="w-full max-w-lg rounded-lg bg-white p-6 shadow-xl">
+            <div className="dialog-floating-header flex items-center justify-between gap-3">
+              <h2 id="order-date-discard-title" className="text-lg font-bold">确认放弃移出日期的明细</h2>
+              <button type="button" aria-label="关闭放弃明细确认" className="text-2xl text-gray-500"
+                onClick={() => setShowOrderDateDiscard(false)}>×</button>
+            </div>
+            <div id="order-date-discard-description" className="mt-3 space-y-3 text-sm text-gray-700">
+              <p>以下日期已不在订单范围内：{excludedOrderDataDates.join("、")}。</p>
+              <p>放弃后，这些日期的行程、车费、司机、工资、立替及其他订单每日明细和休运标记将被移除，保留日期的数据不变。</p>
+              <p>关联派单、司机申报、油费及小票不会被此操作清除；如存在关联记录，系统仍会阻止保存。保存失败时原草稿保留，可恢复日期后处理。</p>
+            </div>
+            <div className="mt-5 flex flex-wrap justify-end gap-3">
+              <button type="button" autoFocus className="rounded border px-4 py-2"
+                onClick={() => setShowOrderDateDiscard(false)}>返回修改</button>
+              <button type="button" className="rounded bg-red-700 px-4 py-2 text-white"
+                disabled={dialogSaving} onClick={() => addOrder(false, true)}>放弃明细并保存</button>
+            </div>
+          </section>
         </div>
       )}
 

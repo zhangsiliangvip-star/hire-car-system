@@ -121,6 +121,53 @@ async function fixture(t, { reviewWorkflow = false, reviewFix = true, serviceDat
   return { db, scalar, day, advance, fuel, request };
 }
 
+test("empty live and historical pending advances withdraw without changing booked finance", async t => {
+  for (const history of [false, true]) {
+    const { db, advance, day, scalar, request } = await fixture(t, { reviewWorkflow: true });
+    await db.exec(read("20270118000000_empty_advance_withdrawal"));
+    await assert.rejects(advance({ history, amount: 0 }), /Invalid category payload/);
+    const pending = await advance({ history });
+    const before = await day();
+    const key = request();
+    const withdrawn = await advance({ history, amount: 0, version: pending.version, key });
+    assert.equal(withdrawn.status, "rejected");
+    assert.equal(withdrawn.version, pending.version + 1);
+    assert.deepEqual(withdrawn.expenses, []);
+    assert.deepEqual(await day(), before);
+    assert.deepEqual(await advance({ history, amount: 0, version: pending.version, key }), withdrawn);
+    await assert.rejects(advance({ history, amount: 0, version: pending.version }), /changed/);
+    assert.ok(await scalar("select count(*)::int as value from public.driver_finance_events where snapshot->>'status'='pending'") > 0);
+    const resubmitted = await advance({ history, amount: 500, version: withdrawn.version });
+    assert.equal(resubmitted.status, "pending");
+    assert.equal(resubmitted.expenses[0].amount, 500);
+    await assert.rejects(advance({ history, amount: 0, version: withdrawn.version }), /changed/);
+  }
+});
+
+test("administrators close only empty unbooked pending advances with an exact version", async t => {
+  const { db, scalar, advance, day } = await fixture(t, { reviewWorkflow: true });
+  await db.exec(read("20270118000000_empty_advance_withdrawal"));
+  const pending = await advance();
+  const close = version => scalar("select public.close_empty_driver_advance($1,$2) as value", [pending.claimId, version]);
+  const before = await day();
+  await assert.rejects(close(pending.version), /Empty pending claim changed/);
+  await db.query("update public.driver_finance_claims set expenses='[]'::jsonb where claim_id=$1", [pending.claimId]);
+  await assert.rejects(close(pending.version + 1), /Empty pending claim changed/);
+  await db.exec("create or replace function public.is_admin() returns boolean language sql as $$select false$$");
+  await assert.rejects(close(pending.version), /Admin required/);
+  await db.exec("create or replace function public.is_admin() returns boolean language sql as $$select true$$");
+  const closed = await close(pending.version);
+  assert.equal(closed.status, "rejected");
+  assert.equal(closed.version, pending.version + 1);
+  assert.deepEqual(await day(), before);
+  await assert.rejects(close(closed.version), /Empty pending claim changed/);
+  await db.query("update public.driver_finance_claims set status='approved' where claim_id=$1", [pending.claimId]);
+  await assert.rejects(close(closed.version), /Empty pending claim changed/);
+  const overtime = await advance({ category: "overtime", hours: 0 });
+  await assert.rejects(scalar("select public.close_empty_driver_advance($1,$2) as value",
+    [overtime.claimId, overtime.version]), /Empty pending claim changed/);
+});
+
 test("live and historical finance projections include order names", async t => {
   const { scalar } = await fixture(t);
   const live = await scalar("select pg_get_functiondef('public.driver_finance_data_v2(text)'::regprocedure) as value");
