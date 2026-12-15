@@ -512,6 +512,11 @@ export default function DriverReport({ initialReportId, initialDate, returnMonth
     }
   }
   function queueDraft() { queueMicrotask(() => persistRef.current()); }
+  function handleDraftEdit() {
+    setNotice("");
+    setError("");
+    queueDraft();
+  }
   async function startNewReport() {
     if (open || saving) return;
     if (dirty && !window.confirm("开始新日報会放弃尚未保存的修改，是否继续？")) return;
@@ -722,16 +727,25 @@ export default function DriverReport({ initialReportId, initialDate, returnMonth
 
       const departureForm = table.current.querySelector<HTMLFormElement>("#report-checkout");
       if (!departureForm) throw new Error("开始地点表格不可用，請刷新重试。");
-      const fields = new FormData(departureForm);
-      const address = String(fields.get("address") ?? "").trim();
-      const kmText = String(fields.get("km") ?? "").trim();
+      const addressInput = departureForm.querySelector<HTMLInputElement>('input[name="address"]');
+      const kmInput = table.current.querySelector<HTMLInputElement>('input[form="report-checkout"][name="km"]');
+      const departedAtInput = table.current.querySelector<HTMLInputElement>(
+        'input[form="report-checkout"][name="departedAt"]');
+      if (!addressInput || !kmInput || !departedAtInput)
+        throw new Error("开始地点输入框不可用，請刷新重试。");
+      const address = addressInput.value.trim();
+      const kmText = kmInput.value.trim();
       const km = kmText ? Number(kmText) : null;
-      const clock = formatManualClock(String(fields.get("departedAt") ?? ""));
+      const clock = formatManualClock(departedAtInput.value);
       const departedAt = /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(clock)
         ? fromJapanInput(`${localDraft.serviceDate}T${clock}`) : null;
-      if (!address || km === null || !Number.isFinite(km) || km < 0 || km > 9999999 ||
-        Math.round(km * 10) !== km * 10 || !departedAt) {
-        setNotice("未完成日报已保存到线上，可稍后继续填写。");
+      const incomplete: string[] = [];
+      if (!address) incomplete.push("开始地点地址");
+      if (km === null || !Number.isFinite(km) || km < 0 || km > 9999999 || Math.round(km * 10) !== km * 10)
+        incomplete.push("开始地点公里数");
+      if (!departedAt) incomplete.push("开始地点出发时间");
+      if (incomplete.length || km === null || !departedAt) {
+        setNotice(`未完成日报已保存到线上，尚未提交。請补齐：${incomplete.join("、")}。`);
         return;
       }
       if (!currentDefaults || needsOrder) {
@@ -838,7 +852,7 @@ export default function DriverReport({ initialReportId, initialDate, returnMonth
       await syncCloudDraftForReport(lastSavedReport.current, true);
     return saved;
   };
-  return <main className={`driver-main ${styles.report}`} onInput={queueDraft} onChange={queueDraft} onBlur={queueDraft}>
+  return <main className={`driver-main ${styles.report}`} onInput={handleDraftEdit} onChange={handleDraftEdit} onBlur={queueDraft}>
     <DriverNavigation active="report" busy={saving}
       canLeave={persistDraft} />
     {returnMonth && <Link className="driver-link" href={`/driver/history?month=${encodeURIComponent(returnMonth)}`}

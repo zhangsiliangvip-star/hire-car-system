@@ -134,11 +134,22 @@ function draftHarness({ storage = memoryStorage(), user = id, saved = fixture, s
   function render() {
     stateCursor = 0; refCursor = 0; effects.length = 0;
     const tree = Component({ initialReportId, initialDate });
+    const checkoutInputs = () => tableInputs.filter(input => input.form.id === "report-checkout");
     refs[0].current = {
       querySelectorAll: selector => selector === "[data-manual-time]" ? [] : tableInputs,
-      querySelector: selector => selector === "#report-checkout" ? {
-        id: "report-checkout", querySelectorAll: () => tableInputs.filter(input => input.form.id === "report-checkout"),
-      } : null,
+      querySelector: selector => {
+        if (selector === "#report-checkout") return {
+          id: "report-checkout",
+          querySelectorAll: () => checkoutInputs().filter(input => input.name === "address"),
+          querySelector: inputSelector => inputSelector === 'input[name="address"]'
+            ? checkoutInputs().find(input => input.name === "address") ?? null : null,
+        };
+        if (selector === 'input[form="report-checkout"][name="km"]')
+          return checkoutInputs().find(input => input.name === "km") ?? null;
+        if (selector === 'input[form="report-checkout"][name="departedAt"]')
+          return checkoutInputs().find(input => input.name === "departedAt") ?? null;
+        return null;
+      },
     };
     refs[1].current = { querySelectorAll: () => headerInputs, reportValidity: () => true };
     effects[3]?.();
@@ -342,6 +353,8 @@ test("saving an incomplete new report persists the cloud draft without creating 
   const h = draftHarness({ saved: null, savedReports: [] });
   await h.loadPage();
   h.field("report-checkout", "address", "Partial departure");
+  h.field("report-checkout", "km", "");
+  h.field("report-checkout", "departedAt", "");
   await h.edit();
   const button = walkElements(h.render()).find(node => node.type === "button" &&
     node.props["aria-label"] === undefined && node.props.children === "保存");
@@ -350,7 +363,11 @@ test("saving an incomplete new report persists the cloud draft without creating 
   const body = JSON.parse(h.requests[0].options.body);
   assert.equal(body.reportId, null);
   assert.equal(body.fields["report-checkout/address"], "Partial departure");
-  assert.match(renderToStaticMarkup(h.render()), /未完成日报已保存到线上/);
+  assert.match(renderToStaticMarkup(h.render()), /未完成日报已保存到线上，尚未提交。請补齐：开始地点公里数、开始地点出发时间/);
+  h.field("report-checkout", "km", "100");
+  h.field("report-checkout", "departedAt", "0900");
+  await h.edit();
+  assert.doesNotMatch(renderToStaticMarkup(h.render()), /尚未提交/);
 });
 
 test("completed departure links the saved cloud draft to the new report version", async () => {
