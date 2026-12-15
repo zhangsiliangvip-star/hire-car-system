@@ -813,3 +813,10 @@ ROLLBACK;
 - 司机打开对应月份的财务页时，服务端为符合条件的历史订单创建幂等 `driver_historical_finance_links` 记录，保存关联的订单/日期/司机/地域、创建账号和时间；司机只能通过受控 RPC 读取和提交。财务申报仍复用原有分类、幂等版本、后台审核和 `finance_by_date` 入账，不开放历史日燃油费或管理端每日字段。
 - 历史申报票据仍存于私有司机票据桶，路径使用该审计关联ID；存储策略、司机提交校验、管理员签名阅读和订单已批准票据入口均校验该关联。审批前会再次检查历史订单仍符合本人唯一匹配且未产生派单，或要求退回重提。
 - 新增的 [20261115000000 历史财务迁移](../supabase/migrations/20261115000000_driver_historical_finance.sql) 尚未应用于任何数据库，也未部署线上。隔离测试流程为先应用 [030 历史订单读取](../supabase/driver-pwa-test/030-driver-historical-orders.sql)，再应用 [031 历史财务关联](../supabase/driver-pwa-test/031-driver-historical-finance.sql) 并运行 [031 回滚测试](../supabase/driver-pwa-test/031-driver-historical-finance-test.sql)；核对生成的正式迁移后，再单独授权正式库迁移和应用部署。
+
+### 日报草稿与提交分离（待部署）
+
+- 「保存草稿」允许不完整，只对本人可见；修改已提交日报时，后台继续显示上次提交的版本。「提交日报」需要开始和结束地点、公里数及时间完整，已填写的经由地也须完整；成功后后台显示新版本。
+- 起止地点默认「車庫」，允许按实际行程改为酒店等地点。已提交的历史未归库日报保持可见，不阻止填写其他日期；同日已有日报时显示已有记录，修改后提交更新。
+- [迁移](../supabase/migrations/20270115000000_driver_report_submit_complete.sql) 增加草稿冲突检查及事务提交，失败不改变已提交版本；相同请求重试不重复提交或删除后续草稿。[数据库回滚测试](../supabase/driver-pwa-test/driver-report-submit-complete-test.sql) 只应在隔离测试库运行，并须显式设置 `app.driver_report_isolated_test=enabled`。
+- 此改动需要数据库迁移后再部署应用；正式库迁移、部署及上线须另行确认。现有草稿不会自动提交。

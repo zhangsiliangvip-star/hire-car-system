@@ -1,17 +1,6 @@
 import { z } from "zod";
 
 const prefix = "driver-report-draft:";
-export const reportDraftSchema = z.object({
-  reportId: z.uuid().nullable(),
-  version: z.number().int().nonnegative(),
-  serviceDate: z.iso.date(),
-  starting: z.boolean(),
-  assignment: z.string().max(100),
-  fields: z.record(z.string().max(150), z.string().max(400)),
-  stopIds: z.array(z.uuid()).max(100).optional(),
-}).strict();
-export type ReportDraft = z.infer<typeof reportDraftSchema>;
-
 export const reportCloudDraftSchema = z.object({
   reportId: z.uuid().nullable(),
   version: z.number().int().nonnegative(),
@@ -22,6 +11,13 @@ export const reportCloudDraftSchema = z.object({
   stopIds: z.array(z.uuid()).max(100),
 }).strict();
 export type ReportCloudDraft = z.infer<typeof reportCloudDraftSchema>;
+
+export const reportDraftSchema = reportCloudDraftSchema.omit({ stopIds: true }).extend({
+  starting: z.boolean(),
+  stopIds: z.array(z.uuid()).max(100).optional(),
+  cloudBase: reportCloudDraftSchema.nullable().optional(),
+}).strict();
+export type ReportDraft = z.infer<typeof reportDraftSchema>;
 
 export function readReportDraft(storage: Storage, userId: string): ReportDraft | null {
   const raw = storage.getItem(`${prefix}${userId}`);

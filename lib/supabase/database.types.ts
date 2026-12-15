@@ -340,6 +340,11 @@ export type Database = {
         };
         Returns: Json;
       };
+      driver_report_draft_save_checked: {
+        Args: { target_service_date: string; target_report: string | null; target_version: number;
+          target_assignment: string; target_fields: Json; target_stop_ids: Json; expected_draft: Json };
+        Returns: Json;
+      };
       driver_report_draft_delete: {
         Args: { target_service_date: string };
         Returns: undefined;
@@ -416,6 +421,11 @@ export type Database = {
       };
       driver_report_command: {
         Args: { target_report: string | null; expected_version: number; target_request: string; target_action: string; payload: Json };
+        Returns: Json;
+      };
+      driver_report_submit_complete: {
+        Args: { target_report: string | null; expected_version: number; target_request: string;
+          target_draft_date: string; expected_draft: Json; payload: Json };
         Returns: Json;
       };
       current_region_id: {

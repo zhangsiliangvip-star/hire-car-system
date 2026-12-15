@@ -66,10 +66,10 @@ const walkElements = node => !React.isValidElement(node) ? [] :
   [node, ...React.Children.toArray(node.props.children).flatMap(walkElements)];
 
 function draftHarness({ storage = memoryStorage(), user = id, saved = fixture, savedReports, details = [],
-  cloudDrafts = [], createdReport, initialReportId, initialDate, status = 200 } = {}) {
+  cloudDrafts = [], createdReport, initialReportId, initialDate, status = 200, disableHeaderAfterDraft = false } = {}) {
   const states = [], refs = [], effects = [], events = new Map();
   const headerInputs = [], tableInputs = [];
-  let stateCursor = 0, refCursor = 0, authChange, cleanup;
+  let stateCursor = 0, refCursor = 0, authChange, cleanup, headerDisabled = false;
   const requests = [];
   const document = { visibilityState: "visible",
     addEventListener: (name, callback) => events.set(name, callback),
@@ -102,13 +102,20 @@ function draftHarness({ storage = memoryStorage(), user = id, saved = fixture, s
       confirm: () => { throw new Error("Navigation must not discard the draft."); } },
     location: { replace() {} }, setInterval: () => 1, clearInterval() {},
     FormData: class {
-      constructor(form) { this.get = name => form.querySelectorAll().find(input => input.name === name)?.value ?? ""; }
+      constructor(form) {
+        const inputs = form === refs[1]?.current && headerDisabled ? [] : form.querySelectorAll();
+        const values = new Map(inputs.map(input => [input.name, input.value]));
+        this.get = name => values.get(name) ?? "";
+      }
     },
     fetch: async (url, options) => {
       if (options?.method) requests.push({ url, options });
       if (options?.method === "POST") {
-        if (url === "/api/driver/report-drafts") return Response.json({ draft: JSON.parse(options.body) });
-        if (createdReport && JSON.parse(options.body).action === "checkout")
+        if (url === "/api/driver/report-drafts") {
+          if (disableHeaderAfterDraft) headerDisabled = true;
+          return Response.json({ draft: JSON.parse(options.body).draft });
+        }
+        if (createdReport && url === "/api/driver/report-submit")
           return Response.json({ report: createdReport });
         return Response.json(status === 200 ? { report: { ...saved, version: saved.version + 1 } } : { error: "Save failed." }, { status });
       }
@@ -134,11 +141,26 @@ function draftHarness({ storage = memoryStorage(), user = id, saved = fixture, s
   function render() {
     stateCursor = 0; refCursor = 0; effects.length = 0;
     const tree = Component({ initialReportId, initialDate });
+    const checkoutInputs = () => tableInputs.filter(input => input.form.id === "report-checkout");
     refs[0].current = {
       querySelectorAll: selector => selector === "[data-manual-time]" ? [] : tableInputs,
-      querySelector: selector => selector === "#report-checkout" ? {
-        id: "report-checkout", querySelectorAll: () => tableInputs.filter(input => input.form.id === "report-checkout"),
-      } : null,
+      querySelector: selector => {
+        const stopId = selector.match(/^form\[data-stop-id="([^"]+)"\]$/)?.[1];
+        const formId = selector === "#report-checkout" ? "report-checkout" :
+          selector === "form[data-departure]" ? "report-edit-departure" :
+          selector === "form[data-return]" ? "report-edit-return" : stopId ? `report-stop-${stopId}` : null;
+        if (formId) return {
+          id: formId,
+          querySelectorAll: () => tableInputs.filter(input => input.form.id === formId),
+          querySelector: inputSelector => inputSelector === 'input[name="address"]'
+            ? tableInputs.find(input => input.form.id === formId && input.name === "address") ?? null : null,
+        };
+        if (selector === 'input[form="report-checkout"][name="km"]')
+          return checkoutInputs().find(input => input.name === "km") ?? null;
+        if (selector === 'input[form="report-checkout"][name="departedAt"]')
+          return checkoutInputs().find(input => input.name === "departedAt") ?? null;
+        return null;
+      },
     };
     refs[1].current = { querySelectorAll: () => headerInputs, reportValidity: () => true };
     effects[3]?.();
@@ -235,11 +257,11 @@ test("date selection opens a new report when the selected date has no saved repo
   const html = renderToStaticMarkup(h.render());
   assert.equal(h.states[1], null);
   assert.equal(h.states[10], "2026-10-28");
-  assert.match(html, /aria-label="日報保存"/);
+  assert.match(html, /aria-label="日報保存和提交"/);
   assert.match(html, /name="serviceDate"[^>]*value="2026-10-28"/);
 });
 
-test("calendar date opens a report for that date unless another report is still open", async () => {
+test("calendar date opens a new report even when an older report is unfinished", async () => {
   const date = "2026-10-25";
   const h = draftHarness({ saved: null, savedReports: [], initialDate: date });
   let html = renderToStaticMarkup(await h.loadPage());
@@ -251,16 +273,16 @@ test("calendar date opens a report for that date unless another report is still 
     returnedAt: null, returnAddress: null, returnKm: null };
   const blocked = draftHarness({ saved: null, savedReports: [active], initialDate: date });
   html = renderToStaticMarkup(await blocked.loadPage());
-  assert.equal(blocked.states[1], active.id);
-  assert.equal(blocked.states[10], active.serviceDate);
-  assert.match(html, /请先完成 2026-10-26 的未归库日報，再填写 2026-10-25 的日報/);
+  assert.equal(blocked.states[1], null);
+  assert.equal(blocked.states[10], date);
+  assert.match(html, /草稿（尚未提交）/);
 });
 
-test("new daily report shows editable garage start/end and a floating save button", async () => {
+test("new daily report defaults to garage and offers separate save and submit buttons", async () => {
   const h = draftHarness({ saved: null, savedReports: [] });
   const html = renderToStaticMarkup(await h.loadPage());
   assert.equal((html.match(/value="車庫"/g) ?? []).length, 2);
-  assert.match(html, /aria-label="日報保存"[\s\S]*?>保存<\/button>/);
+  assert.match(html, /aria-label="日報保存和提交"[\s\S]*?>保存草稿<\/button>[\s\S]*?>提交日报<\/button>/);
   assert.match(html, /aria-label="追加空白经由地"/);
   assert.doesNotMatch(html, /保存開始地点/);
 });
@@ -338,27 +360,60 @@ test("new daily report restores an incomplete cloud draft on another device", as
   assert.match(html, /value="Online stop"/);
 });
 
+test("legacy unlinked cloud draft is restored onto an existing same-day report", async () => {
+  const cloud = { reportId: null, version: 0, serviceDate: fixture.serviceDate, assignment: "",
+    fields: { "report-checkout/address": "Restored hotel", "report-checkout/km": "100",
+      "report-checkout/departedAt": "23:00" }, stopIds: [] };
+  const h = draftHarness({ saved: fixture, cloudDrafts: [cloud] });
+  const html = renderToStaticMarkup(await h.loadPage());
+  assert.equal(h.states[1], fixture.id);
+  assert.match(html, /value="Restored hotel"/);
+  h.field("report-edit-departure", "address", "Restored hotel");
+  walkElements(h.render()).find(node => node.type === "button" && node.props.children === "保存草稿").props.onClick();
+  await new Promise(done => setImmediate(done));
+  const body = JSON.parse(h.requests[0].options.body);
+  assert.equal(body.draft.reportId, fixture.id);
+  assert.equal(body.draft.fields["report-edit-departure/address"], "Restored hotel");
+  assert.equal(body.expected.reportId, null);
+});
+
+test("legacy unlinked draft preserves its assignment even without other fields", async () => {
+  const assignment = defaultsFixture.orders[1].assignmentId;
+  const cloud = { reportId: null, version: 0, serviceDate: fixture.serviceDate, assignment,
+    fields: {}, stopIds: [] };
+  const h = draftHarness({ saved: fixture, cloudDrafts: [cloud] });
+  await h.loadPage();
+  assert.equal(h.states[14].fields["report-header/assignmentId"], assignment);
+});
+
 test("saving an incomplete new report persists the cloud draft without creating a formal report", async () => {
   const h = draftHarness({ saved: null, savedReports: [] });
   await h.loadPage();
   h.field("report-checkout", "address", "Partial departure");
+  h.field("report-checkout", "km", "");
+  h.field("report-checkout", "departedAt", "");
   await h.edit();
   const button = walkElements(h.render()).find(node => node.type === "button" &&
-    node.props["aria-label"] === undefined && node.props.children === "保存");
-  await button.props.onClick();
+    node.props["aria-label"] === undefined && node.props.children === "保存草稿");
+  button.props.onClick();
+  await new Promise(done => setImmediate(done));
   assert.deepEqual(h.requests.map(request => request.url), ["/api/driver/report-drafts"]);
-  const body = JSON.parse(h.requests[0].options.body);
+  const body = JSON.parse(h.requests[0].options.body).draft;
   assert.equal(body.reportId, null);
   assert.equal(body.fields["report-checkout/address"], "Partial departure");
-  assert.match(renderToStaticMarkup(h.render()), /未完成日报已保存到线上/);
+  assert.match(renderToStaticMarkup(h.render()), /草稿已保存，尚未提交/);
+  h.field("report-checkout", "km", "100");
+  h.field("report-checkout", "departedAt", "0900");
+  await h.edit();
+  assert.match(renderToStaticMarkup(h.render()), /草稿（尚未提交）/);
 });
 
-test("completed departure links the saved cloud draft to the new report version", async () => {
+test("complete report submits the captured header and both locations atomically", async () => {
   const date = fixture.serviceDate;
-  const createdReport = { ...fixture, serviceDate: date, version: 1, returnedAt: null, returnAddress: null,
-    returnKm: null, departureAddress: "車庫", departureKm: 100,
+  const createdReport = { ...fixture, serviceDate: date, version: 1,
+    departureAddress: "車庫", departureKm: 100,
     header: { assignmentId: id, vehicleNumber: "Linked plate", driverName: "Linked driver", passengerCount: null } };
-  const h = draftHarness({ saved: null, savedReports: [], createdReport });
+  const h = draftHarness({ saved: null, savedReports: [], createdReport, disableHeaderAfterDraft: true });
   await h.loadPage();
   h.states[10] = date;
   await h.loadDefaults();
@@ -367,17 +422,24 @@ test("completed departure links the saved cloud draft to the new report version"
     ["report-header", "serviceDate", date], ["report-header", "vehicleNumber", "Linked plate"],
     ["report-header", "driverName", "Linked driver"], ["report-header", "passengerCount", ""],
     ["report-header", "assignmentId", id], ["report-checkout", "address", "車庫"],
-    ["report-checkout", "km", "100"], ["report-checkout", "departedAt", "0900"],
+    ["report-checkout", "km", "100"], ["report-checkout", "departedAt", "09:00"],
+    ["report-edit-return", "address", "車庫"], ["report-edit-return", "km", "125"],
+    ["report-edit-return", "returnedAt", "17:00"],
   ]) h.field(form, name, value);
-  const button = walkElements(h.render()).find(node => node.type === "button" && node.props.children === "保存");
-  await button.props.onClick();
+  const button = walkElements(h.render()).find(node => node.type === "button" && node.props.children === "提交日报");
+  button.props.onClick();
+  await new Promise(done => setImmediate(done));
   assert.deepEqual(h.requests.map(request => request.url),
-    ["/api/driver/report-drafts", "/api/driver/reports", "/api/driver/report-drafts"]);
-  const linkedDraft = JSON.parse(h.requests[2].options.body);
-  assert.equal(linkedDraft.reportId, createdReport.id);
-  assert.equal(linkedDraft.version, createdReport.version);
-  assert.equal(linkedDraft.fields["report-edit-departure/address"], "車庫");
-  assert.equal(linkedDraft.fields["report-checkout/address"], undefined);
+    ["/api/driver/report-drafts", "/api/driver/report-submit"]);
+  const command = JSON.parse(h.requests[1].options.body);
+  assert.equal(command.payload.header.vehicleNumber, "Linked plate");
+  assert.equal(command.payload.header.driverName, "Linked driver");
+  assert.equal(command.payload.departure.address, "車庫");
+  assert.equal(command.payload.return.km, 125);
+  const tree = h.render();
+  assert.match(renderToStaticMarkup(tree), /日报已提交/);
+  const submitButton = walkElements(tree).find(node => node.type === "button" && node.props.children === "提交日报");
+  assert.equal(submitButton.props.disabled, true);
 });
 
 test("resetting a new report on the same day retains loaded defaults", async () => {
@@ -392,17 +454,19 @@ test("resetting a new report on the same day retains loaded defaults", async () 
   assert.equal(h.states[12], id);
 });
 
-test("history link opens and saves a report beyond the recent list", async () => {
+test("history link opens and saves a private draft beyond the recent list", async () => {
   const old = { ...fixture, id: id.replace(/1$/, "2"), departureAddress: "Older depot" };
   const h = draftHarness({ initialReportId: old.id, saved: old, savedReports: [fixture], details: [old] });
   let html = renderToStaticMarkup(await h.loadPage());
   assert.match(html, /value="Older depot"/);
   h.field("report-header", "vehicleNumber", "Updated plate");
   const tree = await h.edit();
-  await walkElements(tree).find(node => node.type?.name === "AddStopForm").props.save("edit_stops", { stops: [], force: true });
+  walkElements(tree).find(node => node.type === "button" && node.props.children === "保存草稿").props.onClick();
+  await new Promise(done => setImmediate(done));
   html = renderToStaticMarkup(h.render());
   assert.match(html, /value="Older depot"/);
-  assert.equal(h.states[0].reports.find(report => report.id === old.id).version, 2);
+  assert.equal(h.states[0].reports.find(report => report.id === old.id).version, 1);
+  assert.equal(JSON.parse(h.requests[0].options.body).draft.fields["report-header/vehicleNumber"], "Updated plate");
 });
 
 test("opening an explicit report does not override it with a local draft for another report", async () => {
@@ -477,6 +541,25 @@ test("draft storage is account-isolated, rejects stale versions and is cleared o
   assert.equal(h.storage.length, 0);
 });
 
+test("legacy local and cloud draft conflict never overwrites the cloud draft", async () => {
+  const storage = memoryStorage();
+  storage.setItem(`driver-report-draft:${id}`, JSON.stringify({
+    reportId: id, version: fixture.version, serviceDate: fixture.serviceDate, starting: false,
+    assignment: "", fields: { "report-header/vehicleNumber": "Local edit" }, stopIds: [],
+  }));
+  const cloud = { reportId: id, version: fixture.version, serviceDate: fixture.serviceDate,
+    assignment: "", fields: { "report-header/vehicleNumber": "Other device edit" }, stopIds: [] };
+  const h = draftHarness({ storage, cloudDrafts: [cloud] });
+  const html = renderToStaticMarkup(await h.loadPage());
+  assert.match(html, /本机草稿与线上草稿不一致/);
+  h.field("report-header", "vehicleNumber", "Local edit");
+  const tree = h.render();
+  walkElements(tree).find(node => node.type === "button" && node.props.children === "保存草稿").props.onClick();
+  await new Promise(done => setImmediate(done));
+  assert.equal(h.requests.length, 0);
+  assert.equal(JSON.parse(storage.getItem(`driver-report-draft:${id}`)).fields["report-header/vehicleNumber"], "Local edit");
+});
+
 test("new report draft restores its date, selected order and incomplete departure", async () => {
   const h = draftHarness({ saved: null });
   await h.loadPage();
@@ -498,30 +581,84 @@ test("new report draft restores its date, selected order and incomplete departur
 });
 
 for (const status of [200, 409])
-test(`report save ${status === 200 ? "clears" : "retains"} the local draft`, async () => {
+test(`report submission ${status === 200 ? "clears" : "retains"} the local draft`, async () => {
   const h = draftHarness({ status });
   await h.loadPage();
   await h.selectReport(id);
-  h.field("report-header", "vehicleNumber", "Draft");
+  for (const [form, name, value] of [
+    ["report-header", "serviceDate", fixture.serviceDate], ["report-header", "vehicleNumber", "Draft"],
+    ["report-header", "driverName", ""], ["report-header", "passengerCount", ""],
+    ["report-edit-departure", "address", "Synthetic depot"], ["report-edit-departure", "km", "100"],
+    ["report-edit-departure", "departedAt", "23:00"],
+    ["report-edit-return", "address", "Synthetic return"], ["report-edit-return", "km", "142.5"],
+    ["report-edit-return", "returnedAt", "02:30"],
+  ]) h.field(form, name, value);
   const tree = await h.edit();
-  const save = walkElements(tree).find(node => node.type?.name === "AddStopForm").props.save;
-  await save("edit_stops", { stops: [], force: true });
+  walkElements(tree).find(node => node.type === "button" && node.props.children === "提交日报").props.onClick();
+  await new Promise(done => setImmediate(done));
   assert.equal(h.storage.length, status === 200 ? 0 : 1);
 });
 
-test("stop mutations rebase the draft without losing other unfinished fields", async () => {
+test("adding a stop remains a draft and preserves other unfinished fields", async () => {
   const h = draftHarness();
   await h.loadPage();
   await h.selectReport(id);
   h.field("report-header", "vehicleNumber", "Unfinished plate");
-  h.field(`report-stop-${id}`, "address", "Removed draft stop");
   const tree = await h.edit();
   const save = walkElements(tree).find(node => node.type?.name === "AddStopForm").props.save;
-  await save("remove_stop", { stopId: id });
+  await save("add_stop", {});
+  const after = h.render();
+  walkElements(after).find(node => node.type === "button" && node.props.children === "保存草稿").props.onClick();
+  await new Promise(done => setImmediate(done));
   const stored = JSON.parse(h.storage.getItem(`driver-report-draft:${id}`));
-  assert.equal(stored.version, 2);
+  assert.equal(stored.version, 1);
   assert.equal(stored.fields["report-header/vehicleNumber"], "Unfinished plate");
-  assert.equal(stored.fields[`report-stop-${id}/address`], undefined);
+  assert.equal(stored.stopIds.length, 1);
+  assert.deepEqual(h.requests.map(request => request.url), ["/api/driver/report-drafts"]);
+});
+
+test("incomplete stop prevents submission and preserves the online draft", async () => {
+  const h = draftHarness({ saved: null, savedReports: [] });
+  await h.loadPage();
+  h.states[10] = fixture.serviceDate;
+  await h.loadDefaults();
+  h.states[12] = id;
+  for (const [form, name, value] of [
+    ["report-header", "serviceDate", fixture.serviceDate], ["report-header", "vehicleNumber", ""],
+    ["report-header", "driverName", ""], ["report-header", "passengerCount", ""],
+    ["report-checkout", "address", "Hotel A"], ["report-checkout", "km", "100"],
+    ["report-checkout", "departedAt", "09:00"], ["report-edit-return", "address", "Hotel B"],
+    ["report-edit-return", "km", "150"], ["report-edit-return", "returnedAt", "18:00"],
+  ]) h.field(form, name, value);
+  const add = walkElements(h.render()).find(node => node.type?.name === "AddStopForm").props.save;
+  await add("add_stop", {});
+  h.field(`report-stop-${id}`, "address", "Unfinished stop");
+  h.field(`report-stop-${id}`, "km", "");
+  h.field(`report-stop-${id}`, "arrivedAt", "");
+  h.field(`report-stop-${id}`, "departedAt", "");
+  const tree = await h.edit();
+  walkElements(tree).find(node => node.type === "button" && node.props.children === "提交日报").props.onClick();
+  await new Promise(done => setImmediate(done));
+  assert.deepEqual(h.requests.map(request => request.url), ["/api/driver/report-drafts"]);
+  assert.match(renderToStaticMarkup(h.render()), /補齐|补齐/);
+  assert.equal(JSON.parse(h.requests[0].options.body).draft.fields[`report-stop-${id}/address`], "Unfinished stop");
+});
+
+test("removing a submitted stop remains private until resubmission", async () => {
+  const stop = { id: id.replace(/1$/, "2"), address: "Old stop",
+    arrivedAt: fixture.departedAt, arrivedKm: 100, departedAt: fixture.returnedAt, departedKm: 120 };
+  const saved = { ...fixture, stops: [stop] };
+  const h = draftHarness({ saved });
+  await h.loadPage();
+  const tree = h.render();
+  await walkElements(tree).find(node => node.type?.name === "StopRow").props.removeStop(stop.id);
+  const updated = h.render();
+  assert.equal(h.states[0].reports[0].stops.length, 1);
+  walkElements(updated).find(node => node.type === "button" && node.props.children === "保存草稿").props.onClick();
+  await new Promise(done => setImmediate(done));
+  const draft = JSON.parse(h.requests[0].options.body).draft;
+  assert.equal(draft.fields[`report-deleted-stop/${stop.id}`], "1");
+  assert.deepEqual(h.requests.map(request => request.url), ["/api/driver/report-drafts"]);
 });
 
 test("storage errors are visible and prevent navigation from discarding edits", async () => {
@@ -556,7 +693,7 @@ test("saved reports poll latest plates but never overwrite dirty or saving forms
       orderOptions: [{ assignmentId: id, label: "Synthetic order", vehicleNumber: "BASE" }],
     }], depot: null };
     const states = [data, id, "", "", false, mode === "saving", 0, Date.now(),
-      false, mode === "dirty", fixture.serviceDate, null, "", "", null, [], false];
+      false, mode === "dirty", fixture.serviceDate, null, "", "", null, [], [], false];
     let cursor = 0; const effects = []; let tick; let resolve; let signal; let cleared = false;
     const Component = load("app/driver/report/report.tsx", {
       react: { ...React, useEffect: effect => effects.push(effect), useRef: value => ({ current: value }),
@@ -596,7 +733,7 @@ test("saved reports poll latest plates but never overwrite dirty or saving forms
 test("polling keeps the selected historical report outside the recent list", async () => {
   const old = { ...fixture, id: id.replace(/1$/, "2"), departureAddress: "Old depot" };
   const states = [{ reports: [fixture, old], depot: null }, old.id, "", "", false, false, 0, Date.now(),
-    false, false, fixture.serviceDate, null, "", "", null, [], false];
+    false, false, fixture.serviceDate, null, "", "", null, [], [], false];
   const effects = [];
   let cursor = 0, tick;
   const Component = load("app/driver/report/report.tsx", {
@@ -625,7 +762,7 @@ test("report action buttons remain fixed above the viewport", () => {
 
 test("new report shortcut stays visible while report data is loading", () => {
   const states = [null, null, "", "", true, false, 0, Date.now(), false, false,
-    fixture.serviceDate, null, "", "", null, [], false];
+    fixture.serviceDate, null, "", "", null, [], [], false];
   let cursor = 0;
   const Component = load("app/driver/report/report.tsx", {
     react: { ...React, useEffect() {}, useRef: value => ({ current: value }),
@@ -671,15 +808,17 @@ test(`parallel report loading preserves drafts when ${first} finishes first${dif
     document: { visibilityState: "visible", addEventListener() {}, removeEventListener() {} },
     window: { addEventListener() {}, removeEventListener() {} },
     sessionStorage: storage, AbortController, setInterval: () => 1, clearInterval() {},
-    fetch: (url, options) => new Promise(resolve => requests.set(url.includes("report-defaults") ? "defaults" : "reports",
-      { resolve, signal: options.signal })),
+    fetch: (url, options) => url.includes("report-history")
+      ? Promise.resolve(Response.json({ reports: [] }))
+      : new Promise(resolve => requests.set(url.includes("report-defaults") ? "defaults" : "reports",
+        { resolve, signal: options.signal })),
   }).default;
   function render() { stateCursor = 0; refCursor = 0; effects.length = 0; return Component(); }
   render();
   const stopReports = effects[0]();
   const stopDefaults = effects[2]();
   assert.deepEqual([...requests.keys()].sort(), ["defaults", "reports"]);
-  const results = { defaults: defaultsFixture, reports: { reports: [fixture], depot: null } };
+  const results = { defaults: defaultsFixture, reports: { reports: [], depot: null } };
   requests.get(first).resolve(Response.json(results[first]));
   await new Promise(done => setImmediate(done));
   render();
@@ -704,6 +843,46 @@ test(`parallel report loading preserves drafts when ${first} finishes first${dif
   assert.equal(states[12], defaultsFixture.orders[1].assignmentId);
   assert.equal(states[11].serviceDate, draftDate);
   stopNewDefaults?.(); stopDefaults(); stopReports();
+});
+
+test("cancelled report loading does not restore a draft after history lookup finishes", async () => {
+  const states = [], effects = [];
+  const storage = memoryStorage();
+  storage.setItem(`driver-report-draft:${id}`, JSON.stringify({
+    reportId: null, version: 0, serviceDate: fixture.serviceDate, starting: true,
+    assignment: "", fields: { "report-checkout/address": "Draft depot" },
+  }));
+  let cursor = 0, resolveHistory;
+  const Component = load("app/driver/report/report.tsx", {
+    react: { ...React, useEffect: effect => effects.push(effect), useRef: value => ({ current: value }),
+      useState: initial => {
+        const index = cursor++;
+        states[index] = typeof initial === "function" ? initial() : initial;
+        return [states[index], value => { states[index] = value; }];
+      } },
+    "next/link": { default: ({ children, ...props }) => React.createElement("a", props, children) },
+    "@/lib/driver/orders": {}, "@/lib/driver/reports": reports,
+    "@/lib/supabase/browser": { createClient: () => ({ auth: {
+      getUser: async () => ({ data: { user: { id } }, error: null }),
+      onAuthStateChange: () => ({ data: { subscription: { unsubscribe() {} } } }),
+    } }) },
+  }, {
+    document: { visibilityState: "visible", addEventListener() {}, removeEventListener() {} },
+    window: { addEventListener() {}, removeEventListener() {} },
+    sessionStorage: storage, AbortController, setInterval: () => 1, clearInterval() {},
+    fetch: url => url.includes("report-history")
+      ? new Promise(resolve => { resolveHistory = resolve; })
+      : Promise.resolve(Response.json({ reports: [], depot: null })),
+  }).default;
+  Component();
+  const stop = effects[0]();
+  await new Promise(done => setImmediate(done));
+  assert.equal(typeof resolveHistory, "function");
+  stop();
+  resolveHistory(Response.json({ reports: [] }));
+  await new Promise(done => setImmediate(done));
+  assert.equal(states[0], null);
+  assert.equal(states[14], null);
 });
 
 test("report defaults API validates date and identity and exposes only minimal no-store defaults", async () => {
@@ -740,7 +919,7 @@ test("report defaults API validates date and identity and exposes only minimal n
 
 test("incomplete new report stays editable before order selection and uses garage labels", () => {
   const states = [{ reports: [], depot: { name: "Wrong depot", address: "Wrong address" } },
-    null, "", "", false, false, 0, Date.now(), false, false, fixture.serviceDate, defaultsFixture, "", "", null, [], false];
+    null, "", "", false, false, 0, Date.now(), false, false, fixture.serviceDate, defaultsFixture, "", "", null, [], [], false];
   const runtime = require("react/jsx-runtime");
   let cursor; let refCursor; let select; let checkoutProps;
   const header = { reportValidity: () => true, fields: { serviceDate: fixture.serviceDate,
@@ -829,7 +1008,7 @@ test("report order selectors display only names after database projections are m
 test("defaults loader ignores late dates, auto-selects a single order and surfaces failures", async () => {
   for (const mode of ["cancelled", "single", "wrong-date", "failed"]) {
     const states = [{ reports: [], depot: null }, null, "", "", false, false, 0, Date.now(),
-      false, false, fixture.serviceDate, null, "", "", null, [], false];
+      false, false, fixture.serviceDate, null, "", "", null, [], [], false];
     let cursor = 0; const effects = []; let resolve; let signal;
     const Component = load("app/driver/report/report.tsx", {
       react: { ...React, useEffect: effect => effects.push(effect), useRef: v => ({ current: v }),
@@ -1035,6 +1214,41 @@ test("cloud draft API validates ownership, origin, shape and explicit RPC outcom
   assert.equal(saved.calls.at(-1).name, "driver_report_draft_delete");
   assert.equal((await reportDraftHandler({ error: { code: "40001" } }).POST(
     request("POST", "https://driver.example/api/driver/report-drafts", draft))).status, 409);
+  const checked = reportDraftHandler({ data: draft });
+  assert.equal((await checked.POST(request("POST", "https://driver.example/api/driver/report-drafts",
+    { draft, expected: null }))).status, 200);
+  assert.equal(checked.calls[0].name, "driver_report_draft_save_checked");
+  assert.equal(checked.calls[0].args.expected_draft, null);
+  assert.equal((await reportDraftHandler({ error: { code: "40001" } }).POST(
+    request("POST", "https://driver.example/api/driver/report-drafts", { draft, expected: null }))).status, 409);
+});
+test("complete report API requires a complete same-date draft and maps conflicts", async () => {
+  const calls = [];
+  let rpcError = null;
+  const api = load("app/api/driver/report-submit/route.ts", {
+    "@/lib/api-response": { jsonResponse }, "@/lib/driver/reports": reports,
+    "@/lib/driver/assignment-action": { isDriverActionOrigin: r => r.headers.get("origin") === "https://driver.example" },
+    "@/lib/driver/test-runtime": { isDriverPwaTestMode: () => false },
+    "@/lib/driver/authorization": { requireDriver: async () => ({ response: null,
+      supabase: { rpc: async (name, args) => { calls.push({ name, args }); return { data: fixture, error: rpcError }; } } }) },
+  });
+  const draft = { reportId: null, version: 0, serviceDate: fixture.serviceDate, assignment: "", fields: {}, stopIds: [] };
+  const command = { reportId: null, expectedVersion: 0, requestId: id, draft, payload: {
+    header: { serviceDate: fixture.serviceDate, vehicleNumber: "", driverName: "", passengerCount: null },
+    departure: { address: "Hotel A", km: 100, departedAt: fixture.departedAt },
+    return: { address: "Hotel B", km: 142.5, returnedAt: fixture.returnedAt }, stops: [],
+  } };
+  const submit = (body, origin = "https://driver.example") => api.POST(new Request("https://driver.example/api/driver/report-submit", {
+    method: "POST", headers: { Origin: origin, "Content-Type": "application/json" }, body: JSON.stringify(body),
+  }));
+  assert.equal((await submit(command, "https://wrong.example")).status, 403);
+  assert.equal((await submit({ ...command, draft: { ...draft, serviceDate: "2026-10-28" } })).status, 400);
+  assert.equal((await submit({ ...command, payload: { ...command.payload, return: null } })).status, 400);
+  assert.equal(calls.length, 0);
+  assert.equal((await submit(command)).status, 200);
+  assert.equal(calls[0].name, "driver_report_submit_complete");
+  rpcError = { code: "40001" };
+  assert.equal((await submit(command)).status, 409);
 });
 test("duty order uses Japanese dates, permits future/equal/unfinished times and never tightens historical reads", () => {
   const valid = { departedAt: "2099-12-31T23:30:00+09:00", returnedAt: "2100-01-01T00:10:00+09:00",
@@ -1312,7 +1526,7 @@ test("mobile report renders departure, stops, rest controls and completed totals
       returnedAt: closed ? fixture.returnedAt : null,
       returnAddress: closed ? fixture.returnAddress : null, returnKm: closed ? fixture.returnKm : null };
     const values = [{ reports: [r], depot: null }, r.id, "", "", false, false, 0, Date.parse(fixture.returnedAt),
-      false, false, fixture.serviceDate, null, "", "", null, [], false];
+      false, false, fixture.serviceDate, null, "", "", null, [], [], false];
     const runtime = require("react/jsx-runtime");
     const checkKeys = create => (type, props, ...rest) => {
       const children = [props?.children].flat(Infinity).filter(React.isValidElement);
@@ -1348,10 +1562,10 @@ test("mobile report renders departure, stops, rest controls and completed totals
     assert.doesNotMatch(html, /历史日報|最近及所选日報/);
     assert.ok(html.indexOf('aria-label="日報基本信息"') < html.indexOf('<table'));
     assert.ok(html.includes('class="driver-main driver-report"'));
-    assert.match(html, /aria-label="日報修改和保存"/);
-    assert.match(html, /class="driver-report-actions" role="group" aria-label="日報修改和保存"/);
-    assert.match(html, /<button[^>]*aria-pressed="true"[^>]*disabled=""[^>]*>修改中<\/button>/);
-    assert.match(html, /<button[^>]*disabled=""[^>]*>保存<\/button>/);
+    assert.match(html, /class="driver-report-actions" role="group" aria-label="日報保存和提交"/);
+    assert.match(html, /<button[^>]*disabled=""[^>]*>保存草稿<\/button>/);
+    assert.match(html, /<button[^>]*disabled=""[^>]*>提交日报<\/button>/);
+    assert.match(html, /已提交/);
     assert.doesNotMatch(html, />强制保存<\/button>/);
     const reportSummary = html.match(/<section class="driver-card"><h2>本次汇総<\/h2>([\s\S]*?)<\/section>/)?.[1];
     assert.ok(reportSummary);
@@ -1371,12 +1585,7 @@ test("mobile report renders departure, stops, rest controls and completed totals
     assert.doesNotMatch(routeSection, /保存修改/);
     assert.doesNotMatch(routeSection, /开始新一次出库/);
     assert.match(html, /class="driver-toolbar">[\s\S]*刷新日報<\/button>[\s\S]*＋ 新建日报<\/button>/);
-    if (closed) {
-      assert.match(html, /刷新日報<\/button><button class="driver-link"[^>]*aria-label="新建日报"[^>]*>＋ 新建日报<\/button>/);
-      assert.doesNotMatch(html, /新建日报（请先完成当前出库中的日报）/);
-    } else {
-      assert.match(html, /刷新日報<\/button><button class="driver-link" disabled="" title="请先完成当前出库中的日报" aria-label="新建日报（请先完成当前出库中的日报）">＋ 新建日报<\/button>/);
-    }
+    assert.match(html, /刷新日報<\/button><button class="driver-link"[^>]*aria-label="新建日报"[^>]*>＋ 新建日报<\/button>/);
     assert.match(routeSection, /aria-label="追加空白经由地">/);
     assert.match(routeSection, /aria-label="削除经由地 1"[^>]*>×<\/button>/);
     assert.doesNotMatch(routeSection, /disabled=""/);
@@ -1425,7 +1634,7 @@ test("mobile report renders departure, stops, rest controls and completed totals
     assert.doesNotMatch(html, /時間打卡|本次記録：/);
     assert.doesNotMatch(html, /一键到达打卡|一键出発打卡/);
     assert.doesNotMatch(html, /保存修改/);
-    assert.equal((html.match(/>保存<\/button>/g) ?? []).length, 1);
+    assert.equal((html.match(/>提交日报<\/button>/g) ?? []).length, 1);
     assert.equal(html.includes('value="clock"'), false);
     assert.doesNotMatch(html, /填写原因|留痕|保留記録|name="reason"/);
     layouts.push(html);
@@ -1439,130 +1648,6 @@ test("mobile report renders departure, stops, rest controls and completed totals
   }
 });
 
-for (const mode of ["edit_stops", "force_edit_stops", "manual_return", "add_stop", "remove_stop"]) for (const success of [true, false])
-test(`${mode} ${success ? "updates report" : "retains failed edits"} without reload`, async () => {
-  const action = ["add_stop", "remove_stop"].includes(mode) ? mode : "edit_stops";
-  const runtime = require("react/jsx-runtime");
-  const stops = [0, 1].map(i => ({ id: id.replace(/1$/, String(i + 2)), address: `Stop ${i}`,
-    arrivedAt: i === 0 ? fixture.departedAt : "2026-10-28T00:20:00+09:00", arrivedKm: 100 + i,
-    departedAt: i === 0 ? "2026-10-28T00:10:00+09:00" : fixture.returnedAt, departedKm: 100 + i }));
-  const blank = { id, address: "", plannedKm: null, arrivedAt: null, departedAt: null, arrivedKm: null, departedKm: null };
-  if (mode === "remove_stop") stops.push({ ...blank, id: id.replace(/1$/, "4") }, { ...blank, id: id.replace(/1$/, "5") });
-  const before = { ...fixture, stops, returnedAt: null, returnAddress: null, returnKm: null };
-  const header = { serviceDate: fixture.serviceDate,
-    vehicleNumber: "品川 123", driverName: "Manual driver", passengerCount: 3,
-    dutyStartTime: null, dutyEndTime: null, dutyStartDate: null, dutyEndDate: null };
-  const dated = reports.reportOnDate(before, header.serviceDate);
-  const updated = { ...dated, header: { vehicleNumber: header.vehicleNumber, driverName: header.driverName, passengerCount: header.passengerCount },
-    ...(mode === "manual_return" ? { returnedAt: fixture.returnedAt, returnAddress: "Return depot", returnKm: 150 } : {}),
-    version: 2, stops: action === "remove_stop" ? stops.filter((_, i) => i !== 0) : action === "add_stop" ? [...stops, blank] :
-    dated.stops.map(s => ({ ...s, address: `${s.address} updated` })) };
-  const states = [{ reports: [before], depot: null }, null, "", "", false, false, 0, Date.now(), false, true,
-    fixture.serviceDate, null, "", "", null, [], false];
-  let cursor = 0; let refCursor = 0; let toolbar; let bottomSave; let calls = 0;
-  const stopRows = new Map();
-  const forms = stops.map((s, i) => ({ reportValidity: () => mode !== "force_edit_stops", checkValidity: () => true, fields: {
-    address: i === 3 ? "Unsaved last row" : s.address ? `${s.address} updated` : "",
-    km: mode === "force_edit_stops" && i === 0 ? "-1" : s.arrivedKm === null ? "" : String(s.arrivedKm),
-    arrivedAt: mode === "force_edit_stops" && i === 0 ? "bad" : reports.toJapanInput(s.arrivedAt).slice(11, 16),
-    departedAt: mode === "force_edit_stops" && i === 0 ? "" : reports.toJapanInput(s.departedAt).slice(11, 16),
-  } }));
-  const departureForm = { reportValidity: () => mode !== "force_edit_stops", fields: {
-    address: mode === "force_edit_stops" ? "" : "Updated depot",
-    km: mode === "force_edit_stops" ? "-1" : "99",
-    departedAt: mode === "force_edit_stops" ? "bad" : "22:30",
-  } };
-  const headerElement = { reportValidity: () => mode !== "force_edit_stops", fields: {
-    ...header, passengerCount: "3",
-  } };
-  headerElement.querySelectorAll = () => Object.entries(headerElement.fields)
-    .map(([name, value]) => ({ name, value: String(value ?? ""), form: { id: "report-header" } }));
-  const table = { querySelector: selector => selector === "form[data-departure]" ? departureForm :
-    selector === "form[data-return]" ? { reportValidity: () => true, fields: mode === "manual_return" ?
-      { address: "Return depot", km: "150", returnedAt: "02:30" } : {} } :
-    forms[stops.findIndex(s => selector.includes(s.id))],
-    querySelectorAll: () => forms.flatMap((form, i) => Object.entries(form.fields)
-      .map(([name, value]) => ({ name, value, form: { id: `report-stop-${stops[i].id}` } }))) };
-  const capture = create => (type, props, ...rest) => {
-    if (typeof type === "function" && type.name === "AddStopForm") toolbar = props;
-    if (typeof type === "function" && type.name === "StopRow") stopRows.set(props.stop.id, props);
-    if (type === "button" && props.children === "保存") bottomSave = props;
-    return create(type, props, ...rest);
-  };
-  const Component = load("app/driver/report/report.tsx", {
-    react: { ...React, useEffect() {}, useRef: v => ({ current: refCursor++ === 0 ? table : refCursor === 2 ? headerElement : v }),
-      useState: () => { const i = cursor++; return [states[i], v => { states[i] = typeof v === "function" ? v(states[i]) : v; }]; } },
-    "react/jsx-runtime": { ...runtime, jsx: capture(runtime.jsx), jsxs: capture(runtime.jsxs) },
-    "next/link": { default: ({ children, ...props }) => React.createElement("a", props, children) },
-    "@/lib/supabase/browser": {}, "@/lib/driver/orders": { createDriverRequestId: () => id }, "@/lib/driver/reports": reports,
-  }, {
-    FormData: class { constructor(form) { this.get = name => form.fields[name] ?? ""; } },
-    window: { confirm: () => true },
-    fetch: async (url, options) => {
-      if (url === "/api/driver/report-drafts")
-        return Response.json({ draft: JSON.parse(options.body) });
-      calls++;
-      assert.equal(url, "/api/driver/reports");
-      const body = JSON.parse(options.body);
-      assert.equal(body.action, action);
-      if (action === "edit_stops") {
-        assert.equal(body.payload.stops.length, 2);
-        assert.deepEqual(body.payload.header, header);
-        assert.equal(body.payload.force, true);
-        assert.deepEqual(body.payload.departure, mode === "force_edit_stops"
-          ? { address: fixture.departureAddress, km: fixture.departureKm, departedAt: fixture.departedAt }
-          : { address: "Updated depot", km: 99,
-            departedAt: "2026-10-27T13:30:00.000Z" });
-        if (mode === "force_edit_stops") {
-          assert.equal(body.payload.stops[0].address, "Stop 0 updated");
-          assert.equal(body.payload.stops[0].arrivedAt, stops[0].arrivedAt);
-          assert.equal(body.payload.stops[0].arrivedKm, stops[0].arrivedKm);
-        }
-        if (mode === "manual_return") {
-          assert.equal(body.payload.return.address, "Return depot");
-          assert.equal(body.payload.return.km, 150);
-          assert.equal(Date.parse(body.payload.return.returnedAt), Date.parse(fixture.returnedAt));
-        } else assert.equal(Object.hasOwn(body.payload, "return"), false);
-      } else if (action === "remove_stop") assert.deepEqual(body.payload, { stopId: stops[0].id });
-      else assert.deepEqual(body.payload, { address: "", arrivedAt: null, departedAt: null });
-      assert.equal(body.expectedVersion, 1);
-      return success ? Response.json({ report: updated }) : Response.json({ error: "Version conflict: refresh to verify." }, { status: 409 });
-    },
-  }).default;
-  renderToStaticMarkup(React.createElement(Component));
-  assert.equal(toolbar.disabled, false);
-  if (action === "edit_stops") await bottomSave.onClick();
-  else if (action === "remove_stop") {
-    assert.equal(stopRows.get(stops[0].id).stop.address, "Stop 0");
-    await stopRows.get(stops[0].id).removeStop(stops[0].id);
-  }
-  else await toolbar.save("add_stop", { address: "", arrivedAt: null, departedAt: null });
-  assert.equal(calls, 1);
-  assert.equal(states[0].reports[0].version, success ? 2 : 1);
-  if (mode === "manual_return") assert.equal(states[0].reports[0].returnedAt, success ? fixture.returnedAt : null);
-  assert.equal(states[0].reports[0].stops[1].address, success && action === "edit_stops" ? "Stop 1 updated" :
-    success && action === "remove_stop" ? "" : "Stop 1");
-  if (action === "add_stop") {
-    assert.equal(states[0].reports[0].stops.length, success ? 3 : 2);
-    assert.equal(forms[1].fields.address, "Stop 1 updated");
-  }
-  if (action === "remove_stop") {
-    assert.equal(states[0].reports[0].stops.length, success ? 3 : 4);
-    assert.equal(forms[3].fields.address, "Unsaved last row");
-    if (!success) assert.match(states[2], /Version conflict/);
-  }
-  assert.equal(states[4], false);
-  assert.equal(states[6], 0);
-  assert.equal(states[9], !success || ["add_stop", "remove_stop"].includes(action));
-  assert.equal(states[3], success ? action === "edit_stops" ?
-    "已强制保存；无效或缺失字段沿用已保存内容，可之后修改。" : action === "add_stop" ?
-      "空白经由地已添加，填写完成后請点悬浮“保存”按钮。" : action === "remove_stop" ?
-        "经由地已削除，其他未保存的修改仍保留。" : "已保存。" : "");
-  if (!success) {
-    assert.match(states[2], /Version conflict/);
-    assert.equal(forms[1].fields.address, "Stop 1 updated");
-  }
-});
 
 test("first and subsequent checkout use a fresh spreadsheet without mixing history", () => {
   for (const history of [false, true]) {
@@ -1570,7 +1655,7 @@ test("first and subsequent checkout use a fresh spreadsheet without mixing histo
   const values = [{ reports: history ? [fixture] : [], depot: { name: "Synthetic office", address: "Synthetic default" } },
     null, "", "", false, false, 0, Date.now(), history, true, fixture.serviceDate,
     { serviceDate: fixture.serviceDate, driverName: "Linked driver", orders: [{ assignmentId: id, time: "09:00",
-      pickup: "Airport", destination: "Hotel", vehicleNumber: "Linked plate", depot: { name: "Vehicle owner", address: "Owner garage" } }] }, id, "", null, [], false];
+      pickup: "Airport", destination: "Hotel", vehicleNumber: "Linked plate", depot: { name: "Vehicle owner", address: "Owner garage" } }] }, id, "", null, [], [], false];
   const Component = load("app/driver/report/report.tsx", {
     react: { ...React, useEffect() {}, useRef: v => ({ current: v }), useState: () => [values[cursor++], () => {}] },
     "next/link": { default: ({ children, ...props }) => React.createElement("a", props, children) },
@@ -1585,7 +1670,7 @@ test("first and subsequent checkout use a fresh spreadsheet without mixing histo
   assert.ok(html.includes('value="Linked driver"'));
   assert.ok(html.includes('value="Linked plate"'));
   assert.doesNotMatch(html, /Synthetic office|Synthetic default|type="checkbox"/);
-  assert.match(html, /class="driver-report-actions" role="group" aria-label="日報保存"[\s\S]*>保存<\/button>/);
+  assert.match(html, /class="driver-report-actions" role="group" aria-label="日報保存和提交"[\s\S]*>保存草稿<\/button>[\s\S]*>提交日报<\/button>/);
   assert.doesNotMatch(html, /强制保存|name="force"/);
   const checkoutHtml = html.match(/<tbody aria-label="開始地点">[\s\S]*?<\/tbody>/)?.[0];
   assert.ok(checkoutHtml);
@@ -1612,7 +1697,7 @@ test("append stop stays inside the table and each open stop has its own delete c
       address: `Synthetic stop ${i}`, arrivedAt: fixture.departedAt, arrivedKm: 100,
       departedAt: fixture.returnedAt, departedKm: 100 }));
     const values = [{ reports: [{ ...fixture, returnedAt: null, stops }], depot: null },
-      null, "", "", false, false, 0, Date.now(), false, false, fixture.serviceDate, null, "", "", null, [], false];
+      fixture.id, "", "", false, false, 0, Date.now(), false, false, fixture.serviceDate, null, "", "", null, [], [], false];
     const Component = load("app/driver/report/report.tsx", {
       react: { ...React, useEffect() {}, useRef: v => ({ current: v }), useState: () => [values[cursor++], () => {}] },
       "next/link": { default: ({ children, ...props }) => React.createElement("a", props, children) },
@@ -1651,7 +1736,7 @@ test("filled stop can be deleted after explicit confirmation", async () => {
   const filled = { id, address: "Saved stop", arrivedAt: fixture.departedAt, arrivedKm: 100,
     departedAt: fixture.returnedAt, departedKm: 110 };
   const values = [{ reports: [{ ...fixture, returnedAt: null, stops: [filled] }], depot: null },
-    null, "", "", false, false, 0, Date.now(), false, false, fixture.serviceDate, null, "", "", null, [], false];
+    fixture.id, "", "", false, false, 0, Date.now(), false, false, fixture.serviceDate, null, "", "", null, [], [], false];
   let cursor = 0;
   const Component = load("app/driver/report/report.tsx", {
     react: { ...React, useEffect() {}, useRef: value => ({ current: value }), useState: () => [values[cursor++], () => {}] },
@@ -1683,7 +1768,7 @@ test("compact stop form uses shared save and preserves seconds and distinct odom
   const stop = { id, address: "Synthetic stop", arrivedAt: "2026-10-28T00:00:42.123456+09:00",
     arrivedKm: 120, departedAt: null, departedKm: null };
   const values = [{ reports: [{ ...fixture, stops: [stop], returnedAt: null }], depot: null },
-    null, "", "", false, false, 0, Date.parse(fixture.returnedAt), false, false, fixture.serviceDate, null, "", "", null, [], false];
+    fixture.id, "", "", false, false, 0, Date.parse(fixture.returnedAt), false, false, fixture.serviceDate, null, "", "", null, [], [], false];
   function capture(create) {
     return (type, props, ...rest) => {
       if (typeof type === "function" && type.name === "StopRow") { stopComponent = type; stopProps = props; }
@@ -1763,7 +1848,7 @@ test("append button immediately saves an empty row without a second confirmation
   let Add;
   let cursor = 0;
   const values = [{ reports: [{ ...fixture, returnedAt: null }], depot: null },
-    null, "", "", false, false, 0, Date.now(), false, false, fixture.serviceDate, null, "", "", null, [], false];
+    null, "", "", false, false, 0, Date.now(), false, false, fixture.serviceDate, null, "", "", null, [], [], false];
   const capture = create => (type, props, ...rest) => {
     if (typeof type === "function" && type.name === "AddStopForm") Add = type;
     return create(type, props, ...rest);

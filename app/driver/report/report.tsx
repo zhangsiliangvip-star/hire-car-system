@@ -6,9 +6,9 @@ import { DriverReportDutyRows } from "@/components/driver-report-duty-rows";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { createClient } from "@/lib/supabase/browser";
 import { createDriverRequestId } from "@/lib/driver/orders";
-import { captureReportFields, readReportDraft, reportCloudDraftSchema, writeReportDraft, type ReportDraft } from "@/lib/driver/report-draft";
-import { defaultDutyEndDate, departureFromForm, durationLabel, formatManualClock, fromJapanInput, reportCommandSchema, reportDataSchema, reportDefaultsSchema, reportHistorySchema, reportTime,
-  reportHeaderSchema, reportHeaderShapeSchema, reportOnDate, reportSchema, reportTimeOrderError, reportTotals, returnFromForm, stopFromForm, toJapanInput, type DailyReport } from "@/lib/driver/reports";
+import { captureReportFields, readReportDraft, reportCloudDraftSchema, writeReportDraft, type ReportCloudDraft, type ReportDraft } from "@/lib/driver/report-draft";
+import { defaultDutyEndDate, departureFromForm, durationLabel, formatManualClock, fromJapanInput, isBlankReportStop, reportCommandSchema, reportDataSchema, reportDefaultsSchema, reportHistorySchema, reportTime,
+  reportHeaderSchema, reportHeaderShapeSchema, reportOnDate, reportSchema, reportSubmitSchema, reportTimeOrderError, reportTotals, returnFromForm, stopFromForm, toJapanInput, type DailyReport } from "@/lib/driver/reports";
 import { z } from "zod";
 import styles from "./report.module.css";
 
@@ -18,6 +18,32 @@ type Save = (action: Action, payload: unknown) => Promise<boolean>;
 function validDate(value: string) {
   return /^\d{4}-\d{2}-\d{2}$/.test(value) && Number.isFinite(Date.parse(`${value}T00:00:00Z`)) &&
     new Date(`${value}T00:00:00Z`).toISOString().slice(0, 10) === value;
+}
+
+function draftBase(restored: ReportDraft | null, cloud: ReportCloudDraft | undefined): ReportCloudDraft | null | undefined {
+  if (!restored) return cloud ?? null;
+  if (restored.cloudBase !== undefined) return restored.cloudBase;
+  if (!cloud) return null;
+  const keys = Object.keys(restored.fields);
+  const same = restored.reportId === cloud.reportId && restored.version === cloud.version &&
+    restored.serviceDate === cloud.serviceDate && restored.assignment === cloud.assignment &&
+    keys.length === Object.keys(cloud.fields).length && keys.every(key => restored.fields[key] === cloud.fields[key]) &&
+    JSON.stringify(restored.stopIds ?? []) === JSON.stringify(cloud.stopIds);
+  return same ? cloud : undefined;
+}
+
+function linkLegacyDraft(value: ReportDraft | null, report: DailyReport | null): ReportDraft | null {
+  if (!value || !report || value.reportId !== null || value.serviceDate !== report.serviceDate) return value;
+  const fields = { ...value.fields };
+  for (const [key, field] of Object.entries(value.fields)) {
+    if (key.startsWith("report-checkout/")) {
+      fields[`report-edit-departure/${key.slice("report-checkout/".length)}`] = field;
+      delete fields[key];
+    }
+  }
+  if (value.assignment && !fields["report-header/assignmentId"])
+    fields["report-header/assignmentId"] = value.assignment;
+  return { ...value, reportId: report.id, version: report.version, starting: false, fields };
 }
 
 async function reportForDate(serviceDate: string, recent: DailyReport[], signal?: AbortSignal): Promise<DailyReport | null> {
@@ -214,14 +240,15 @@ export default function DriverReport({ initialReportId, initialDate, returnMonth
   const [defaultsError, setDefaultsError] = useState("");
   const [draft, setDraft] = useState<ReportDraft | null>(null);
   const [draftStopIds, setDraftStopIds] = useState<string[]>([]);
+  const [removedStopIds, setRemovedStopIds] = useState<string[]>([]);
   const [savingDraft, setSavingDraft] = useState(false);
   const table = useRef<HTMLTableElement>(null);
   const headerForm = useRef<HTMLFormElement>(null);
-  const lastSavedReport = useRef<DailyReport | null>(null);
   const lock = useRef(false);
-  const pending = useRef<{ key: string; requestId: string } | null>(null);
+  const pendingSubmission = useRef<{ key: string; requestId: string; attempted: boolean } | null>(null);
   const dirtyRef = useRef(dirty);
   const draftOwner = useRef<string | null>(null);
+  const cloudBase = useRef<ReportCloudDraft | null | undefined>(null);
   const persistRef = useRef<() => boolean>(() => true);
   const defaultsDraft = useRef<{ serviceDate: string; assignment: string } | null>(null);
   const hasLoaded = useRef(false);
@@ -262,22 +289,12 @@ export default function DriverReport({ initialReportId, initialDate, returnMonth
           ? result.drafts?.filter(item => item.reportId === null)
             .map(item => item.serviceDate).sort((a, b) => b.localeCompare(a))[0]
           : undefined;
-        if (latestDraftDate && (!selectedReport || latestDraftDate >= selectedReport.serviceDate) &&
-          !result.reports.some(item => !item.returnedAt && item.serviceDate === latestDraftDate))
-          selectedReport = null;
+        if (latestDraftDate && (!selectedReport || latestDraftDate >= selectedReport.serviceDate))
+          selectedReport = await reportForDate(latestDraftDate, result.reports, controller.signal);
         if (selectedReport && !result.reports.some(item => item.id === selectedReport?.id))
           result.reports.push(selectedReport);
         let selectedDate = selectedReport?.serviceDate ?? latestDraftDate ?? explicitDate ??
           reportTime(new Date().toISOString()).slice(0, 10);
-        let selectionNotice = "";
-        if (explicitDate && !selectedReport) {
-          const unfinished = result.reports.find(item => !item.returnedAt);
-          if (unfinished) {
-            selectedReport = unfinished;
-            selectedDate = unfinished.serviceDate;
-            selectionNotice = `请先完成 ${unfinished.serviceDate} 的未归库日報，再填写 ${explicitDate} 的日報。`;
-          }
-        }
         if (active && document.visibilityState === "visible") {
           draftOwner.current = identity.data.user.id;
           let restored: ReportDraft | null = null;
@@ -290,29 +307,39 @@ export default function DriverReport({ initialReportId, initialDate, returnMonth
           }
           if (!active || controller.signal.aborted || document.visibilityState !== "visible") return;
           if (!explicitReportId && !explicitDate && stored && stored.reportId === null &&
-            (!selectedReport || stored.serviceDate >= selectedDate) &&
-            !result.reports.some(item => !item.returnedAt && item.serviceDate === stored.serviceDate)) {
-            selectedReport = null;
+            (!selectedReport || stored.serviceDate >= selectedDate)) {
+            selectedReport = await reportForDate(stored.serviceDate, result.reports, controller.signal);
             selectedDate = stored.serviceDate;
+            if (selectedReport && !result.reports.some(item => item.id === selectedReport?.id))
+              result.reports.push(selectedReport);
           }
+          if (!active || controller.signal.aborted || document.visibilityState !== "visible") return;
           let restoredFromCloud = false;
+          const cloudDraft = result.drafts?.find(item => selectedReport
+            ? (item.reportId === selectedReport.id && item.version === selectedReport.version) ||
+              (item.reportId === null && item.serviceDate === selectedReport.serviceDate)
+            : item.reportId === null && item.serviceDate === selectedDate);
           const storedMatchesSelection = stored && (stored.reportId
             ? stored.reportId === selectedReport?.id && selectedReport !== null && stored.version === selectedReport.version
-            : !selectedReport && stored.serviceDate === selectedDate);
+            : stored.serviceDate === selectedDate);
           if (storedMatchesSelection) restored = stored;
           else if (stored && stored.reportId === selectedReport?.id && selectedReport && stored.version !== selectedReport.version)
             setError("服务器日報已有更新，未自动套用本机草稿。請核对最新内容后继续填写。");
           if (!restored) {
-            const cloudDraft = result.drafts?.find(item => selectedReport
-              ? item.reportId === selectedReport.id && item.version === selectedReport.version
-              : item.reportId === null && item.serviceDate === selectedDate);
             if (cloudDraft) {
-              restored = { ...cloudDraft, starting: cloudDraft.reportId === null };
+              restored = { ...cloudDraft, starting: cloudDraft.reportId === null, cloudBase: cloudDraft };
               restoredFromCloud = true;
             }
           }
+          cloudBase.current = draftBase(restored, cloudDraft);
+          restored = linkLegacyDraft(restored, selectedReport);
+          if (restored && cloudBase.current !== undefined) restored = { ...restored, cloudBase: cloudBase.current };
+          if (cloudBase.current === undefined)
+            setError("本机草稿与线上草稿不一致，已暂停线上保存；请保留本机内容并联系管理员。");
           setDraft(restored);
           setDraftStopIds(restored?.stopIds ?? []);
+          setRemovedStopIds(Object.keys(restored?.fields ?? {}).filter(key => key.startsWith("report-deleted-stop/"))
+            .map(key => key.slice("report-deleted-stop/".length)));
           defaultsDraft.current = restored?.reportId === null ? restored : null;
           setSelected(selectedReport?.id ?? null);
           setStarting(!selectedReport);
@@ -320,9 +347,9 @@ export default function DriverReport({ initialReportId, initialDate, returnMonth
           setAssignment(restored?.assignment ?? "");
           if (restored) {
             setNotice(restoredFromCloud ? "已恢复线上未完成日报，可在其他设备继续填写。"
-              : "已恢复本机草稿，請继续填写并点“保存”提交。");
-          } else setNotice(selectionNotice || (stored
-            ? "其他日期的本机草稿仍已保留；选择对应日期可继续填写。" : ""));
+              : "已恢复本机草稿，可继续填写或提交。");
+          } else setNotice(stored
+            ? "其他日期的本机草稿仍已保留；选择对应日期可继续填写。" : "");
           setData(result); setDirty(Boolean(restored)); setBusy(false); hasLoaded.current = true;
         }
       } catch (cause) {
@@ -375,8 +402,7 @@ export default function DriverReport({ initialReportId, initialDate, returnMonth
       window.removeEventListener("beforeunload", beforeUnload);
     };
   }, [revision, initialReportId, initialDate]);
-  const open = data?.reports.find(r => !r.returnedAt);
-  const report = data?.reports.find(r => r.id === selected) ?? open;
+  const report = data?.reports.find(r => r.id === selected);
   const serviceDate = newDate ?? reportTime(new Date(now).toISOString()).slice(0, 10);
   const currentDefaults = defaults?.serviceDate === serviceDate ? defaults : null;
   const selectedOrder = currentDefaults?.orders.find(order => order.assignmentId === assignment);
@@ -384,19 +410,13 @@ export default function DriverReport({ initialReportId, initialDate, returnMonth
   const needsOrder = Boolean(currentDefaults?.orders.length && !selectedOrder);
   const canLoadDefaults = !report || !report.header?.driverName;
   const draftFields = draft?.reportId === (report?.id ?? null) ? draft.fields : undefined;
-  async function discardDraft(removeCloud = true) {
+  async function discardDraft() {
     try {
-      if (removeCloud && draft && data?.drafts?.some(item => item.serviceDate === draft.serviceDate)) {
-        const response = await fetch(`/api/driver/report-drafts?date=${encodeURIComponent(draft.serviceDate)}`,
-          { method: "DELETE" });
-        if (response.status === 401) { location.replace("/driver/login"); throw new Error("登录状态已失效，請重新登录。"); }
-        if (!response.ok) throw new Error("无法删除线上草稿，請重试。");
-        setData(current => current ? { ...current, drafts: (current.drafts ?? [])
-          .filter(item => item.serviceDate !== draft.serviceDate) } : current);
-      }
       if (draftOwner.current) writeReportDraft(sessionStorage, draftOwner.current, null);
       setDraft(null);
       setDraftStopIds([]);
+      setRemovedStopIds([]);
+      cloudBase.current = null;
       defaultsDraft.current = null;
       return true;
     } catch (cause) {
@@ -406,25 +426,32 @@ export default function DriverReport({ initialReportId, initialDate, returnMonth
     }
   }
   function captureDraft(): ReportDraft {
+    const fields = captureReportFields(headerForm.current, table.current);
+    for (const id of removedStopIds) fields[`report-deleted-stop/${id}`] = "1";
     return {
       reportId: report?.id ?? null, version: report?.version ?? 0,
       serviceDate: validDate(serviceDate) ? serviceDate : reportTime(new Date().toISOString()).slice(0, 10),
       starting: !report, assignment, stopIds: draftStopIds,
-      fields: captureReportFields(headerForm.current, table.current),
+      fields,
+      ...(cloudBase.current === undefined ? {} : { cloudBase: cloudBase.current }),
     };
   }
   async function persistCloudDraft(value: ReportDraft) {
+    if (value.cloudBase === undefined)
+      throw new Error("本机草稿与线上草稿不一致，已暂停线上保存；请保留本机内容并联系管理员。");
     const candidate = reportCloudDraftSchema.parse({
       reportId: value.reportId, version: value.version, serviceDate: value.serviceDate,
       assignment: value.assignment, fields: value.fields, stopIds: value.stopIds ?? [],
     });
     const response = await fetch("/api/driver/report-drafts", {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(candidate),
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ draft: candidate, expected: value.cloudBase }),
     });
     const result = await response.json();
     if (response.status === 401) { location.replace("/driver/login"); throw new Error("登录状态已失效，請重新登录。"); }
     if (!response.ok) throw new Error(typeof result.error === "string" ? result.error : "线上草稿保存失败，請重试。");
     const saved = reportCloudDraftSchema.parse(result.draft);
+    cloudBase.current = saved;
     setData(current => current ? { ...current, drafts: [saved,
       ...(current.drafts ?? []).filter(item => item.serviceDate !== saved.serviceDate)] } : current);
     return saved;
@@ -443,7 +470,7 @@ export default function DriverReport({ initialReportId, initialDate, returnMonth
       return true;
     } catch (cause) {
       console.error("Driver report draft save failed.", cause);
-      setError("无法保留本机草稿，請先点“保存”提交，勿离开页面。");
+      setError("无法保留本机草稿，請先点“保存草稿”并确认线上保存成功，勿离开页面。");
       return false;
     }
   }
@@ -454,21 +481,12 @@ export default function DriverReport({ initialReportId, initialDate, returnMonth
     setError(""); setNotice("");
     try {
       if (dirtyRef.current) {
-        if (report?.returnedAt) {
-          if (!window.confirm("切换日期会放弃当前已归库日報尚未保存的修改，是否继续？")) return;
-        } else {
-          const currentDraft = captureDraft();
-          await persistCloudDraft(currentDraft);
-          persistLocalDraft(currentDraft);
-        }
+        const currentDraft = captureDraft();
+        const saved = await persistCloudDraft(currentDraft);
+        persistLocalDraft({ ...currentDraft, cloudBase: saved });
       }
-      let selectedReport = await reportForDate(date, data.reports);
+      const selectedReport = await reportForDate(date, data.reports);
       if (request !== dateSelection.current) return;
-      let selectionNotice = "";
-      if (!selectedReport && open && open.serviceDate !== date) {
-        selectedReport = open;
-        selectionNotice = `请先完成 ${open.serviceDate} 的未归库日報，再填写 ${date} 的日報。`;
-      }
       const selectedDate = selectedReport?.serviceDate ?? date;
       let stored: ReportDraft | null = null;
       try {
@@ -479,14 +497,20 @@ export default function DriverReport({ initialReportId, initialDate, returnMonth
       }
       const storedMatchesSelection = stored && (stored.reportId
         ? stored.reportId === selectedReport?.id && selectedReport !== null && stored.version === selectedReport.version
-        : !selectedReport && stored.serviceDate === selectedDate);
+        : stored.serviceDate === selectedDate);
       const staleStoredDraft = Boolean(stored && stored.reportId === selectedReport?.id && selectedReport &&
         stored.version !== selectedReport.version);
       const cloudDraft = data.drafts?.find(item => selectedReport
-        ? item.reportId === selectedReport.id && item.version === selectedReport.version
+        ? (item.reportId === selectedReport.id && item.version === selectedReport.version) ||
+          (item.reportId === null && item.serviceDate === selectedReport.serviceDate)
         : item.reportId === null && item.serviceDate === selectedDate);
-      const restored = storedMatchesSelection ? stored : cloudDraft
-        ? { ...cloudDraft, starting: cloudDraft.reportId === null } : null;
+      let restored = storedMatchesSelection ? stored : cloudDraft
+        ? { ...cloudDraft, starting: cloudDraft.reportId === null, cloudBase: cloudDraft } : null;
+      cloudBase.current = draftBase(restored, cloudDraft);
+      restored = linkLegacyDraft(restored, selectedReport);
+      if (restored && cloudBase.current !== undefined) restored = { ...restored, cloudBase: cloudBase.current };
+      if (cloudBase.current === undefined)
+        setError("本机草稿与线上草稿不一致，已暂停线上保存；请保留本机内容并联系管理员。");
       setData(current => current ? { ...current, reports: selectedReport &&
         !current.reports.some(item => item.id === selectedReport?.id)
         ? [...current.reports, selectedReport] : current.reports } : current);
@@ -495,6 +519,8 @@ export default function DriverReport({ initialReportId, initialDate, returnMonth
       setNewDate(selectedDate);
       setDefaults(null); setDefaultsError(""); setAssignment(restored?.assignment ?? "");
       setDraft(restored); setDraftStopIds(restored?.stopIds ?? []);
+      setRemovedStopIds(Object.keys(restored?.fields ?? {}).filter(key => key.startsWith("report-deleted-stop/"))
+        .map(key => key.slice("report-deleted-stop/".length)));
       defaultsDraft.current = restored?.reportId === null ? restored : null;
       setDirty(Boolean(restored));
       try {
@@ -504,19 +530,45 @@ export default function DriverReport({ initialReportId, initialDate, returnMonth
         setError("日期已切换，但本机草稿同步失败；线上草稿仍已保留。");
       }
       if (staleStoredDraft) setError("服务器日報已有更新，未自动套用旧版本机草稿。請核对最新内容后继续填写。");
-      setNotice(selectionNotice || (restored
-        ? "已恢复该日期的未完成日报，可继续填写并保存。" : ""));
+      setNotice(restored ? "已恢复该日期的未完成日报，可继续填写并保存。" : "");
     } catch (cause) {
       console.error("Driver report date selection failed.", cause);
       setError(cause instanceof Error ? cause.message : "无法读取所选日期的日報。");
     }
   }
   function queueDraft() { queueMicrotask(() => persistRef.current()); }
+  function handleDraftEdit() {
+    setNotice("");
+    setError("");
+    queueDraft();
+  }
   async function startNewReport() {
-    if (open || saving) return;
-    if (dirty && !window.confirm("开始新日報会放弃尚未保存的修改，是否继续？")) return;
-    if (!await discardDraft()) return;
+    if (saving || !data) return;
     const today = reportTime(new Date().toISOString()).slice(0, 10);
+    try {
+      const existing = await reportForDate(today, data.reports);
+      if (existing) {
+        if (serviceDate !== today) await selectReportDate(today);
+        else if (report?.id !== existing.id) {
+          if (dirtyRef.current) {
+            if (!persistDraft()) return;
+            setError("当天已有已提交日报，本机草稿仍然保留；請先核对后再操作。");
+            return;
+          }
+          setData(current => current ? { ...current, reports: [existing,
+            ...current.reports.filter(item => item.id !== existing.id)] } : current);
+          setSelected(existing.id); setStarting(false);
+        }
+        setNotice("当天已有已提交日报，可直接查看；修改后可再次提交更新。");
+        return;
+      }
+    } catch (cause) {
+      console.error("Driver report existing-date check failed.", cause);
+      setError(cause instanceof Error ? cause.message : "无法确认当天日报，请重试。");
+      return;
+    }
+    if (dirty && !window.confirm("开始新日報会放弃本机尚未保存的修改，已保存的线上草稿会保留。是否继续？")) return;
+    if (!await discardDraft()) return;
     setDirty(false); setSelected(null); setStarting(true); setNewDate(today);
     if (serviceDate !== today) setDefaults(null);
     if (serviceDate !== today || report) setDefaultsError("");
@@ -587,9 +639,9 @@ export default function DriverReport({ initialReportId, initialDate, returnMonth
     return () => { active = false; controller.abort(); };
   }, [canLoadDefaults, serviceDate, revision]);
   useEffect(() => { persistRef.current = persistDraft; });
-  function readHeader(force = false) {
+  function readHeader(force = false, snapshot?: FormData) {
     if (!headerForm.current || (!force && !headerForm.current.reportValidity())) throw new Error("請检查日期、点呼時間、車両番号、運転手和客数。");
-    const fields = new FormData(headerForm.current);
+    const fields = snapshot ?? new FormData(headerForm.current);
     const previous = report?.header;
     const dateValue = String(fields.get("serviceDate") ?? "");
     const headerServiceDate = validDate(dateValue) ? dateValue : report?.serviceDate ?? serviceDate;
@@ -617,160 +669,125 @@ export default function DriverReport({ initialReportId, initialDate, returnMonth
         ? passengerCount : force ? previous?.passengerCount ?? null : passengerCount };
     return force ? reportHeaderShapeSchema.parse(header) : reportHeaderSchema.parse(header);
   }
-  async function save(action: Action, payload: unknown): Promise<boolean> {
-    if (lock.current) return false;
-    lock.current = true; setSaving(true); setError(""); setNotice("");
-    try {
-      const command = { reportId: action === "checkout" ? null : report?.id,
-        expectedVersion: action === "checkout" ? 0 : report?.version, action, payload };
-      const key = JSON.stringify(command);
-      if (pending.current?.key !== key) pending.current = { key, requestId: createDriverRequestId() };
-      const parsed = reportCommandSchema.safeParse({ ...command, requestId: pending.current.requestId });
-      if (!parsed.success) throw new Error("請填写有效地址和公里表；补录的時間与公里表须成对填写。");
-      const response = await fetch("/api/driver/reports", {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(parsed.data),
-      });
-      const result = await response.json();
-      if (!response.ok) {
-        if ([400,401,403,404,409,422].includes(response.status)) pending.current = null;
-        if (response.status === 409 && action !== "edit_stops" && !(["add_stop", "remove_stop"].includes(action) && dirty)) { setData(null); setBusy(true); setRevision(v => v + 1); }
-        throw new Error(typeof result.error === "string" ? result.error : "日報保存未获确认，請刷新核对。");
-      }
-      pending.current = null;
-      const updated = reportSchema.parse(result.report);
-      lastSavedReport.current = updated;
-      if (action === "checkout") {
-        setDirty(false);
-      } else if (action === "add_stop" || action === "remove_stop") {
-        if (dirtyRef.current) {
-          const retained = { ...captureDraft(), reportId: updated.id, version: updated.version };
-          if (action === "remove_stop" && typeof payload === "object" && payload && "stopId" in payload) {
-            for (const key of Object.keys(retained.fields)) {
-              if (key.startsWith(`report-stop-${payload.stopId}/`)) delete retained.fields[key];
-            }
-          }
-          setDraft(retained);
-          try {
-            if (draftOwner.current) writeReportDraft(sessionStorage, draftOwner.current, retained);
-          } catch (cause) {
-            console.error("Driver report draft update failed.", cause);
-            setError("经由地已更新，但本机草稿保留失败，請勿离开页面并立即保存。");
-          }
-        }
-      } else {
-        setDirty(false); void discardDraft(false);
-      }
-      setSelected(updated.id);
-      setStarting(false);
-      setData(current => current ? { ...current, reports: [updated,
-        ...current.reports.filter(r => r.id !== updated.id)].sort((a, b) => b.departedAt.localeCompare(a.departedAt)) } : current);
-      if (action !== "add_stop" && action !== "remove_stop") setDirty(false);
-      const forced = action === "edit_stops" && typeof payload === "object" && payload !== null &&
-        "force" in payload && payload.force === true;
-      setNotice(action === "add_stop" ? "空白经由地已添加，填写完成后請点悬浮“保存”按钮。" :
-        action === "remove_stop" ? "经由地已削除，其他未保存的修改仍保留。" :
-          forced ? "已强制保存；无效或缺失字段沿用已保存内容，可之后修改。" : "已保存。");
-      return true;
-    } catch (cause) {
-      console.error("Driver report save failed.", cause);
-      setError(cause instanceof Error ? cause.message : "日報保存失败。");
-      return false;
-    } finally { lock.current = false; setSaving(false); }
-  }
-  async function syncCloudDraftForReport(updated: DailyReport, preservePendingStops = false) {
-    if (updated.returnedAt) {
-      setDraft(null);
-      setDraftStopIds([]);
-      return;
-    }
-    if (!headerForm.current || !table.current) {
-      setError("日报表格不可用，請刷新后重试。");
-      return;
-    }
-    const headerFields = new FormData(headerForm.current);
-    const stopIds = preservePendingStops
-      ? draftStopIds.filter(id => !updated.stops.some(stop => stop.id === id)) : [];
-    const value: ReportDraft = {
-      reportId: updated.id, version: updated.version, serviceDate: updated.serviceDate,
-      starting: false, assignment: String(headerFields.get("assignmentId") ?? ""),
-      fields: captureReportFields(headerForm.current, table.current), stopIds,
-    };
-    setDraft(value);
-    setDraftStopIds(stopIds);
-    try {
-      await persistCloudDraft(value);
-      persistLocalDraft(value);
-    } catch (cause) {
-      console.error("Driver report cloud draft synchronization failed.", cause);
-      setError("日报已保存，但未完成内容未能同步到线上；請再次保存。");
-    }
-  }
-  async function saveNewReport() {
+  async function saveDraft(value?: ReportDraft) {
     if (!headerForm.current || !table.current || !data || saving || savingDraft) return;
-    setSavingDraft(true);
     try {
       formatManualTimes(table.current);
-      const localDraft = captureDraft();
-      await persistCloudDraft(localDraft);
-      setDraft(localDraft);
-      setDirty(false);
+      const localDraft = value ?? captureDraft();
+      setSavingDraft(true);
       try { persistLocalDraft(localDraft); }
       catch (cause) {
         console.error("Driver report local draft save failed.", cause);
-        setNotice("线上草稿已保存；本机草稿同步失败。");
+        setError("本机草稿保存失败，正在尝试保存到线上。");
       }
-
-      const departureForm = table.current.querySelector<HTMLFormElement>("#report-checkout");
-      if (!departureForm) throw new Error("开始地点表格不可用，請刷新重试。");
-      const fields = new FormData(departureForm);
-      const address = String(fields.get("address") ?? "").trim();
-      const kmText = String(fields.get("km") ?? "").trim();
-      const km = kmText ? Number(kmText) : null;
-      const clock = formatManualClock(String(fields.get("departedAt") ?? ""));
-      const departedAt = /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(clock)
-        ? fromJapanInput(`${localDraft.serviceDate}T${clock}`) : null;
-      if (!address || km === null || !Number.isFinite(km) || km < 0 || km > 9999999 ||
-        Math.round(km * 10) !== km * 10 || !departedAt) {
-        setNotice("未完成日报已保存到线上，可稍后继续填写。");
-        return;
-      }
-      if (!currentDefaults || needsOrder) {
-        setNotice("日报草稿已保存到线上；選択当天订单后可继续保存。");
-        return;
-      }
-
-      const header = readHeader(true);
-      const saved = await save("checkout", {
-        useDefault: false, address, km, departedAt, header, force: true,
-      });
-      if (!saved) return;
-      const created = lastSavedReport.current;
-      if (!created) throw new Error("日报已提交，但未能确认保存结果；請刷新核对。");
-      const linkedFields = { ...localDraft.fields };
-      for (const [key, value] of Object.entries(linkedFields)) {
-        if (key.startsWith("report-checkout/")) {
-          linkedFields[`report-edit-departure/${key.slice("report-checkout/".length)}`] = value;
-          delete linkedFields[key];
-        }
-      }
-      const linkedDraft: ReportDraft = { ...localDraft, reportId: created.id, version: created.version,
-        starting: false, fields: linkedFields };
-      setDraft(linkedDraft);
-      setDraftStopIds(linkedDraft.stopIds ?? []);
-      try { persistLocalDraft(linkedDraft); }
+      const saved = await persistCloudDraft(localDraft);
+      const synchronized = { ...localDraft, cloudBase: saved };
+      setDraft(synchronized);
+      try { persistLocalDraft(synchronized); }
       catch (cause) {
-        console.error("Driver report local draft link failed.", cause);
-        setError("日报已保存到线上，但本机草稿同步失败。");
+        console.error("Driver report local draft synchronization failed.", cause);
+        setError("线上草稿已保存，但本机草稿同步失败。");
       }
-      try { await persistCloudDraft(linkedDraft); }
-      catch (cause) {
-        console.error("Driver report cloud draft link failed.", cause);
-        setError("日报已保存，但未完成内容无法同步到线上；請勿离开页面并立即重试保存。");
-      }
+      setDirty(true);
+      setNotice(report ? "修改已保存为草稿，后台仍显示已提交版本。" : "草稿已保存，尚未提交。");
+      return true;
     } catch (cause) {
       console.error("Driver report draft save failed.", cause);
       setError(cause instanceof Error ? cause.message : "日报草稿保存失败。");
+      return false;
     } finally { setSavingDraft(false); }
+  }
+  async function submitReport() {
+    if (!headerForm.current || !table.current || !data || saving || savingDraft || lock.current) return;
+    formatManualTimes(table.current);
+    const snapshot = captureDraft();
+    const cloudDraft = reportCloudDraftSchema.parse({
+      reportId: snapshot.reportId, version: snapshot.version, serviceDate: snapshot.serviceDate,
+      assignment: snapshot.assignment, fields: snapshot.fields, stopIds: snapshot.stopIds ?? [],
+    });
+    let command: z.infer<typeof reportSubmitSchema>;
+    try {
+      if (!report && (!currentDefaults || needsOrder)) throw new Error("請選択当天订单后提交。");
+      const header = readHeader();
+      const departureForm = table.current.querySelector<HTMLFormElement>(
+        report ? "form[data-departure]" : "#report-checkout");
+      if (!departureForm) throw new Error("开始地点表格不可用，請刷新重试。");
+      let base = report;
+      if (!base) {
+        const fields = new FormData(departureForm);
+        const clock = formatManualClock(String(fields.get("departedAt") ?? ""));
+        const departedAt = /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(clock)
+          ? fromJapanInput(`${serviceDate}T${clock}`) : null;
+        const kmText = String(fields.get("km") ?? "").trim();
+        const address = String(fields.get("address") ?? "").trim();
+        if (!departedAt || !address || !kmText) throw new Error("請填写开始地点地址、公里数和出发时间。");
+        base = { id: createDriverRequestId(), serviceDate, version: 1, departedAt,
+          departureAddress: address, departureKm: Number(kmText), returnedAt: null,
+          returnAddress: null, returnKm: null, stops: [], rests: [] };
+      }
+      const dated = reportOnDate(base, header.serviceDate);
+      const departure = departureFromForm(dated, new FormData(departureForm));
+      let previous = departure.departedAt;
+      const pendingStops = draftStopIds.filter(id => !dated.stops.some(stop => stop.id === id)).map(id => ({
+        id, address: "", arrivedAt: null, arrivedKm: null, departedAt: null, departedKm: null, plannedKm: null,
+      }));
+      const stops = [...dated.stops.filter(stop => !removedStopIds.includes(stop.id)), ...pendingStops].map(stop => {
+        const form = table.current?.querySelector<HTMLFormElement>(`form[data-stop-id="${stop.id}"]`);
+        if (!form) throw new Error("经由地表格不可用，請刷新重试。");
+        const value = stopFromForm(stop, new FormData(form), previous);
+        previous = value.departedAt ?? value.arrivedAt ?? previous;
+        return value;
+      }).filter(stop => !isBlankReportStop(stop));
+      if (stops.some(stop => !stop.address.trim() || !stop.arrivedAt || !stop.departedAt ||
+        stop.arrivedKm === null || stop.departedKm === null))
+        throw new Error("請补齐已填写经由地的地址、公里数、到着和出発时间。");
+      const returnForm = table.current.querySelector<HTMLFormElement>("form[data-return]");
+      if (!returnForm) throw new Error("结束地点表格不可用，請刷新重试。");
+      const returned = returnFromForm(dated, new FormData(returnForm), previous);
+      if (!returned) throw new Error("請填写结束地点地址、公里数和时间。");
+      const timeError = reportTimeOrderError({ header, departedAt: departure.departedAt, returnedAt: returned.returnedAt });
+      if (timeError) throw new Error(timeError);
+      const value = { reportId: report?.id ?? null, expectedVersion: report?.version ?? 0,
+        draft: cloudDraft, payload: { header, departure, return: returned, stops } };
+      const key = JSON.stringify(value);
+      if (pendingSubmission.current?.key !== key)
+        pendingSubmission.current = { key, requestId: createDriverRequestId(), attempted: false };
+      const parsed = reportSubmitSchema.safeParse({ ...value, requestId: pendingSubmission.current.requestId });
+      if (!parsed.success) throw new Error("請检查地址、公里数和时间的格式。");
+      command = parsed.data;
+    } catch (cause) {
+      if (await saveDraft(snapshot))
+        setError(cause instanceof Error ? cause.message : "日报内容不完整，請检查。");
+      return;
+    }
+    const alreadyPending = pendingSubmission.current?.attempted ?? false;
+    lock.current = true;
+    try {
+      // Saving the draft must happen before the first attempt, but not before a retry
+      // whose previous response may have been lost after the transaction committed.
+      if (!alreadyPending && !await saveDraft(snapshot)) return;
+      setSaving(true); setError(""); setNotice("");
+      if (pendingSubmission.current) pendingSubmission.current.attempted = true;
+      const response = await fetch("/api/driver/report-submit", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(command),
+      });
+      const result = await response.json();
+      if (!response.ok) {
+        if ([400, 401, 403, 404, 409, 422].includes(response.status)) pendingSubmission.current = null;
+        throw new Error(typeof result.error === "string" ? result.error : "日报提交未获确认，请重试。");
+      }
+      const updated = reportSchema.parse(result.report);
+      pendingSubmission.current = null;
+      await discardDraft();
+      setDirty(false); setSelected(updated.id); setStarting(false); setRemovedStopIds([]);
+      setData(current => current ? { ...current, drafts: (current.drafts ?? [])
+        .filter(item => item.serviceDate !== updated.serviceDate),
+      reports: [updated, ...current.reports.filter(item => item.id !== updated.id)] } : current);
+      setNotice("日报已提交，管理员可以查看。");
+    } catch (cause) {
+      console.error("Driver report submission failed.", cause);
+      setError(cause instanceof Error ? cause.message : "日报提交未获确认，请重试。");
+    } finally { lock.current = false; setSaving(false); }
   }
   const addDraftStop: Save = async action => {
     if (action !== "add_stop" || draftStopIds.length >= 100) return false;
@@ -784,86 +801,38 @@ export default function DriverReport({ initialReportId, initialDate, returnMonth
   }
   const totals = report ? reportTotals(report, now) : null;
   async function removeStop(stopId: string) {
-    if (!report || !table.current || lock.current) return;
-    try {
-      const stop = report.stops.find(item => item.id === stopId);
-      if (!stop) throw new Error("经由地不存在，請刷新后核对。");
-      if (await save("remove_stop", { stopId: stop.id }) && lastSavedReport.current)
-        await syncCloudDraftForReport(lastSavedReport.current, true);
-    } catch (cause) {
-      console.error("Driver report stop removal failed.", cause);
-      setError(cause instanceof Error ? cause.message : "无法削除经由地。");
-    }
+    if (!report?.stops.some(item => item.id === stopId)) return;
+    setRemovedStopIds(current => [...current, stopId]);
+    setDirty(true);
   }
-  async function saveChanges(force = true) {
-    if (!report || !table.current || lock.current) return;
-    try {
-      formatManualTimes(table.current);
-      const departureForm = table.current.querySelector<HTMLFormElement>("form[data-departure]");
-      if (!departureForm || (!force && !departureForm.reportValidity())) throw new Error("請检查開始地点、公里数和時間。");
-      const header = readHeader(force);
-      const dated = reportOnDate(report, header.serviceDate);
-      const departure = departureFromForm(dated, new FormData(departureForm), force);
-      let previous = departure.departedAt;
-      const pendingStops = draftStopIds.filter(id => !dated.stops.some(stop => stop.id === id)).map(id => ({
-        id, address: "", arrivedAt: null, arrivedKm: null, departedAt: null, departedKm: null, plannedKm: null,
-      }));
-      const stops = [...dated.stops, ...pendingStops].map(stop => {
-        const form = table.current?.querySelector<HTMLFormElement>(`form[data-stop-id="${stop.id}"]`);
-        if (!form) throw new Error("表格内容不完整，請刷新后核对。");
-        if (!force && !form.reportValidity()) throw new Error("請检查表格中的地点、公里数和日期時間。");
-        const updated = stopFromForm(stop, new FormData(form), previous, force);
-        previous = updated.departedAt ?? updated.arrivedAt ?? previous;
-        return updated;
-      });
-      const returnForm = table.current.querySelector<HTMLFormElement>("form[data-return]");
-      if (!returnForm || (!force && !returnForm.reportValidity())) throw new Error("請检查終了地点、公里数和時間。");
-      const returned = returnFromForm(dated, new FormData(returnForm), stops.length ? previous : departure.departedAt, force);
-      if (returned && stops.some(stop => !stop.departedAt) && !force) throw new Error("請先补完所有经由地的到着、出発時間及公里数，再保存归库。");
-      const timeError = reportTimeOrderError({
-        header, departedAt: departure.departedAt, returnedAt: returned?.returnedAt ?? dated.returnedAt,
-      });
-      if (timeError && !force) throw new Error(timeError);
-      const saved = await save("edit_stops", { stops, departure, header, ...(returned ? { return: returned } : {}),
-        ...(force ? { force: true } : {}) });
-      if (saved && lastSavedReport.current) await syncCloudDraftForReport(lastSavedReport.current);
-    } catch (cause) {
-      console.error("Report table validation failed.", cause);
-      setError(cause instanceof Error ? cause.message : "表格内容无效，請检查日期時間。");
-    }
-  }
-  const saveStopAction: Save = async (action, payload) => {
-    const saved = await save(action, payload);
-    if (saved && (action === "add_stop" || action === "remove_stop") && lastSavedReport.current)
-      await syncCloudDraftForReport(lastSavedReport.current, true);
-    return saved;
-  };
-  return <main className={`driver-main ${styles.report}`} onInput={queueDraft} onChange={queueDraft} onBlur={queueDraft}>
+  return <main className={`driver-main ${styles.report}`} onInput={handleDraftEdit} onChange={handleDraftEdit} onBlur={queueDraft}>
     <DriverNavigation active="report" busy={saving}
       canLeave={persistDraft} />
     {returnMonth && <Link className="driver-link" href={`/driver/history?month=${encodeURIComponent(returnMonth)}`}
       onClick={event => { if (saving || !persistDraft()) event.preventDefault(); }}>‹ 返回日歴</Link>}
     <div className="driver-toolbar">
       <button className="driver-link" disabled={saving} onClick={() => {
-        if (dirty && !window.confirm("刷新会放弃尚未保存的修改，是否继续？")) return;
+        if (dirty && !window.confirm("刷新会放弃本机尚未保存的修改，已保存的线上草稿会保留。是否继续？")) return;
         void (async () => {
           if (!await discardDraft()) return;
           setDirty(false);
           setData(null); setDefaults(null); setAssignment(""); setDefaultsError(""); setBusy(true); setError(""); setRevision(v => v + 1);
         })();
       }}>刷新日報</button>
-      <button className="driver-link" disabled={saving || busy || !data || Boolean(open)}
-        title={busy || !data ? "日报加载完成后可新建" : open ? "请先完成当前出库中的日报" : undefined}
+      <button className="driver-link" disabled={saving || busy || !data}
+        title={busy || !data ? "日报加载完成后可新建" : undefined}
         aria-label={busy || !data ? "新建日报（日报加载完成后可新建）" :
-          open ? "新建日报（请先完成当前出库中的日报）" : "新建日报"}
+          "新建日报"}
         onClick={() => { void startNewReport(); }}>＋ 新建日报</button>
     </div>
     {error && <p className="driver-error" role="alert">{error}</p>}
-    {dirty && <p className="driver-muted">输入内容作为本机草稿保留，切换回来可继续填写；請点“保存”正式提交。</p>}
+    {data && !busy && <p className="driver-muted" role="status">{report
+      ? dirty ? "已提交（有未提交修改）" : "已提交"
+      : "草稿（尚未提交）"}</p>}
     {busy ? <p className="driver-empty">正在读取日報…</p> : data && <>
       <section className="driver-card driver-stops driver-report-card" aria-label="日報">
         <form id="report-header" ref={headerForm} key={`header-${report?.id ?? "new"}-${report?.version ?? 0}-${report?.header?.vehicleNumber ?? ""}-${report?.header?.assignmentId ?? ""}`} className="driver-report-header"
-          aria-label="日報基本信息" onInput={() => setDirty(true)} onSubmit={e => { e.preventDefault(); if (report) void saveChanges(); }}>
+          aria-label="日報基本信息" onInput={() => setDirty(true)} onSubmit={e => { e.preventDefault(); void saveDraft(); }}>
         {!report && !currentDefaults && !defaultsError && <p role="status">正在读取当天訂単和車库…</p>}
         {!report && defaultsError && <p className="driver-error" role="alert">{defaultsError}</p>}
         <div className={styles.dateAndPassengers}>
@@ -939,23 +908,23 @@ export default function DriverReport({ initialReportId, initialDate, returnMonth
             <th scope="col">到着</th><th scope="col">出発</th></tr></thead>
           {!report && <LocationRows key={`${serviceDate}-${assignment}`} locationKey={`${serviceDate}-${assignment}`}
             fields={draftFields} disabled={saving || savingDraft} />}
-          {draftStopIds.filter(stopId => !report?.stops.some(stop => stop.id === stopId))
-            .map((stopId, index) => <DraftStopRow key={stopId} stopId={stopId}
-              index={index + (report?.stops.length ?? 0)} disabled={saving || savingDraft} fields={draftFields} remove={removeDraftStop} />)}
-          {!report && <NewReturnRow disabled={saving || savingDraft} fields={draftFields} />}
           {report && <>
           <DepartureRow key={`departure-${report.id}`} report={report} depotAddress={garageAddress}
-            disabled={saving} saveChanges={saveChanges} fields={draftFields} />
-          {report.stops.map((stop, i) => <StopRow key={`${report.id}-${stop.id}`} stop={stop} index={i}
-            disabled={saving} saveChanges={saveChanges} removeStop={removeStop}
+            disabled={saving || savingDraft} saveChanges={async () => { await saveDraft(); }} fields={draftFields} />
+          {report.stops.filter(stop => !removedStopIds.includes(stop.id)).map((stop, i) => <StopRow key={`${report.id}-${stop.id}`} stop={stop} index={i}
+            disabled={saving || savingDraft} saveChanges={async () => { await saveDraft(); }} removeStop={removeStop}
            allowDelete fields={draftFields} />)}
-          <ReturnRow key={`return-${report.id}`} report={report} depotAddress={garageAddress}
-            disabled={saving} saveChanges={saveChanges} fields={draftFields} />
-          <AddStopForm key={`add-stop-${report.id}`}
-            disabled={saving || savingDraft || report.stops.length + draftStopIds.length >= 100} save={saveStopAction} />
           </>}
-          {!report && <AddStopForm key={`add-draft-stop-${serviceDate}`}
-            disabled={saving || savingDraft || draftStopIds.length >= 100} save={addDraftStop} />}
+          {draftStopIds.filter(stopId => !report?.stops.some(stop => stop.id === stopId))
+            .map((stopId, index) => <DraftStopRow key={stopId} stopId={stopId}
+              index={index + (report?.stops.filter(stop => !removedStopIds.includes(stop.id)).length ?? 0)}
+              disabled={saving || savingDraft} fields={draftFields} remove={removeDraftStop} />)}
+          {report && <ReturnRow key={`return-${report.id}`} report={report} depotAddress={garageAddress}
+            disabled={saving || savingDraft} saveChanges={async () => { await saveDraft(); }} fields={draftFields} />}
+          {!report && <NewReturnRow disabled={saving || savingDraft} fields={draftFields} />}
+          <AddStopForm key={`add-draft-stop-${serviceDate}`}
+            disabled={saving || savingDraft || (report?.stops.length ?? 0) - removedStopIds.length + draftStopIds.length >= 100}
+            save={addDraftStop} />
         </table>
       </section>
       {notice && <p className="driver-muted" role="status">{notice}</p>}
@@ -967,19 +936,16 @@ export default function DriverReport({ initialReportId, initialDate, returnMonth
           <div className="driver-row"><span>拘束時間{!report.returnedAt && "（进行中）"}</span><strong>{durationLabel(totals!.elapsedMs)}</strong></div>
         </section>
       </>}
-        {data && !busy && !report && <div className={styles.floatingActions} role="group" aria-label="日報保存">
-          <button type="button" className="driver-button" disabled={saving || savingDraft} onClick={() => saveNewReport()}>
-            {saving || savingDraft ? "保存中…" : "保存"}
+        <div className={styles.floatingActions} role="group" aria-label="日報保存和提交">
+          <button type="button" className="driver-button driver-secondary" disabled={saving || savingDraft || Boolean(report && !dirty)}
+            onClick={() => void saveDraft()}>
+            {savingDraft ? "保存中…" : "保存草稿"}
           </button>
-        </div>}
-        {report && <div className={styles.floatingActions} role="group" aria-label="日報修改和保存">
-          <button type="button" className="driver-button driver-secondary" aria-pressed="true" disabled>
-            修改中
+          <button type="button" className="driver-button" disabled={saving || savingDraft || Boolean(report && !dirty)}
+            onClick={() => void submitReport()}>
+            {saving ? "提交中…" : "提交日报"}
           </button>
-          <button type="button" className="driver-button" disabled={saving || !dirty} onClick={() => saveChanges()}>
-            {saving ? "保存中…" : "保存"}
-          </button>
-        </div>}
+        </div>
     </>}
   </main>;
 }
