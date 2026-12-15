@@ -30,6 +30,22 @@ export const reportStopSchema = z.object({
   departedAt: instant.nullable(), departedKm: odometer.nullable(),
   plannedKm: odometer.nullable().optional(),
 }).strict().refine(v => (!(v.arrivedAt || v.departedAt) || v.address.length > 0));
+export const reportSubmitSchema = z.object({
+  reportId: z.uuid().nullable(),
+  expectedVersion: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER - 1),
+  requestId: z.uuid(),
+  draft: reportCloudDraftSchema,
+  payload: z.object({
+    header: reportHeaderSchema,
+    departure: z.object({ address, km: odometer, departedAt: instant }).strict(),
+    return: z.object({ address, km: odometer, returnedAt: instant }).strict(),
+    stops: z.array(reportStopSchema.refine(stop => Boolean(stop.address && stop.arrivedAt && stop.departedAt &&
+      stop.arrivedKm !== null && stop.departedKm !== null))).max(100),
+  }).strict(),
+}).strict().refine(value =>
+  value.draft.reportId === value.reportId && value.draft.version === value.expectedVersion &&
+  value.draft.serviceDate === value.payload.header.serviceDate &&
+  (value.reportId === null ? value.expectedVersion === 0 : value.expectedVersion > 0));
 export const reportSchema = z.object({
   id: z.uuid(), serviceDate: z.iso.date(), version: z.number().int().positive(),
   header: z.object(headerFields).strict().optional(),
