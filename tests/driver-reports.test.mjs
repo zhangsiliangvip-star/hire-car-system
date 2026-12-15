@@ -66,10 +66,10 @@ const walkElements = node => !React.isValidElement(node) ? [] :
   [node, ...React.Children.toArray(node.props.children).flatMap(walkElements)];
 
 function draftHarness({ storage = memoryStorage(), user = id, saved = fixture, savedReports, details = [],
-  cloudDrafts = [], createdReport, initialReportId, initialDate, status = 200 } = {}) {
+  cloudDrafts = [], createdReport, initialReportId, initialDate, status = 200, disableHeaderAfterDraft = false } = {}) {
   const states = [], refs = [], effects = [], events = new Map();
   const headerInputs = [], tableInputs = [];
-  let stateCursor = 0, refCursor = 0, authChange, cleanup;
+  let stateCursor = 0, refCursor = 0, authChange, cleanup, headerDisabled = false;
   const requests = [];
   const document = { visibilityState: "visible",
     addEventListener: (name, callback) => events.set(name, callback),
@@ -102,12 +102,19 @@ function draftHarness({ storage = memoryStorage(), user = id, saved = fixture, s
       confirm: () => { throw new Error("Navigation must not discard the draft."); } },
     location: { replace() {} }, setInterval: () => 1, clearInterval() {},
     FormData: class {
-      constructor(form) { this.get = name => form.querySelectorAll().find(input => input.name === name)?.value ?? ""; }
+      constructor(form) {
+        const inputs = form === refs[1]?.current && headerDisabled ? [] : form.querySelectorAll();
+        const values = new Map(inputs.map(input => [input.name, input.value]));
+        this.get = name => values.get(name) ?? "";
+      }
     },
     fetch: async (url, options) => {
       if (options?.method) requests.push({ url, options });
       if (options?.method === "POST") {
-        if (url === "/api/driver/report-drafts") return Response.json({ draft: JSON.parse(options.body) });
+        if (url === "/api/driver/report-drafts") {
+          if (disableHeaderAfterDraft) headerDisabled = true;
+          return Response.json({ draft: JSON.parse(options.body) });
+        }
         if (createdReport && JSON.parse(options.body).action === "checkout")
           return Response.json({ report: createdReport });
         return Response.json(status === 200 ? { report: { ...saved, version: saved.version + 1 } } : { error: "Save failed." }, { status });
@@ -375,7 +382,7 @@ test("completed departure links the saved cloud draft to the new report version"
   const createdReport = { ...fixture, serviceDate: date, version: 1, returnedAt: null, returnAddress: null,
     returnKm: null, departureAddress: "車庫", departureKm: 100,
     header: { assignmentId: id, vehicleNumber: "Linked plate", driverName: "Linked driver", passengerCount: null } };
-  const h = draftHarness({ saved: null, savedReports: [], createdReport });
+  const h = draftHarness({ saved: null, savedReports: [], createdReport, disableHeaderAfterDraft: true });
   await h.loadPage();
   h.states[10] = date;
   await h.loadDefaults();
@@ -385,16 +392,25 @@ test("completed departure links the saved cloud draft to the new report version"
     ["report-header", "driverName", "Linked driver"], ["report-header", "passengerCount", ""],
     ["report-header", "assignmentId", id], ["report-checkout", "address", "車庫"],
     ["report-checkout", "km", "100"], ["report-checkout", "departedAt", "0900"],
+    ["report-edit-return", "address", "車庫"], ["report-edit-return", "km", "125"],
+    ["report-edit-return", "returnedAt", "1700"],
   ]) h.field(form, name, value);
   const button = walkElements(h.render()).find(node => node.type === "button" && node.props.children === "保存");
   await button.props.onClick();
   assert.deepEqual(h.requests.map(request => request.url),
     ["/api/driver/report-drafts", "/api/driver/reports", "/api/driver/report-drafts"]);
+  const command = JSON.parse(h.requests[1].options.body);
+  assert.equal(command.payload.header.vehicleNumber, "Linked plate");
+  assert.equal(command.payload.header.driverName, "Linked driver");
   const linkedDraft = JSON.parse(h.requests[2].options.body);
   assert.equal(linkedDraft.reportId, createdReport.id);
   assert.equal(linkedDraft.version, createdReport.version);
   assert.equal(linkedDraft.fields["report-edit-departure/address"], "車庫");
   assert.equal(linkedDraft.fields["report-checkout/address"], undefined);
+  const tree = h.render();
+  assert.match(renderToStaticMarkup(tree), /出库已提交；经由地或归库内容尚未提交/);
+  const saveButton = walkElements(tree).find(node => node.type === "button" && node.props.children === "保存");
+  assert.equal(saveButton.props.disabled, false);
 });
 
 test("resetting a new report on the same day retains loaded defaults", async () => {

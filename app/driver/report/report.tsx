@@ -592,9 +592,9 @@ export default function DriverReport({ initialReportId, initialDate, returnMonth
     return () => { active = false; controller.abort(); };
   }, [canLoadDefaults, serviceDate, revision]);
   useEffect(() => { persistRef.current = persistDraft; });
-  function readHeader(force = false) {
+  function readHeader(force = false, snapshot?: FormData) {
     if (!headerForm.current || (!force && !headerForm.current.reportValidity())) throw new Error("請检查日期、点呼時間、車両番号、運転手和客数。");
-    const fields = new FormData(headerForm.current);
+    const fields = snapshot ?? new FormData(headerForm.current);
     const previous = report?.header;
     const dateValue = String(fields.get("serviceDate") ?? "");
     const headerServiceDate = validDate(dateValue) ? dateValue : report?.serviceDate ?? serviceDate;
@@ -712,10 +712,11 @@ export default function DriverReport({ initialReportId, initialDate, returnMonth
   }
   async function saveNewReport() {
     if (!headerForm.current || !table.current || !data || saving || savingDraft) return;
-    setSavingDraft(true);
     try {
       formatManualTimes(table.current);
       const localDraft = captureDraft();
+      const headerFields = new FormData(headerForm.current);
+      setSavingDraft(true);
       await persistCloudDraft(localDraft);
       setDraft(localDraft);
       setDirty(false);
@@ -753,7 +754,7 @@ export default function DriverReport({ initialReportId, initialDate, returnMonth
         return;
       }
 
-      const header = readHeader(true);
+      const header = readHeader(true, headerFields);
       const saved = await save("checkout", {
         useDefault: false, address, km, departedAt, header, force: true,
       });
@@ -771,6 +772,15 @@ export default function DriverReport({ initialReportId, initialDate, returnMonth
         starting: false, fields: linkedFields };
       setDraft(linkedDraft);
       setDraftStopIds(linkedDraft.stopIds ?? []);
+      const returnAddress = localDraft.fields["report-edit-return/address"]?.trim();
+      const pendingDetails = Boolean(linkedDraft.stopIds?.length ||
+        localDraft.fields["report-edit-return/km"]?.trim() ||
+        localDraft.fields["report-edit-return/returnedAt"]?.trim() ||
+        (returnAddress && returnAddress !== garageAddress));
+      if (pendingDetails) {
+        setDirty(true);
+        setNotice("出库已提交；经由地或归库内容尚未提交，請核对后再次点“保存”。");
+      }
       try { persistLocalDraft(linkedDraft); }
       catch (cause) {
         console.error("Driver report local draft link failed.", cause);
@@ -959,12 +969,12 @@ export default function DriverReport({ initialReportId, initialDate, returnMonth
           {!report && <NewReturnRow disabled={saving || savingDraft} fields={draftFields} />}
           {report && <>
           <DepartureRow key={`departure-${report.id}`} report={report} depotAddress={garageAddress}
-            disabled={saving} saveChanges={saveChanges} fields={draftFields} />
+            disabled={saving || savingDraft} saveChanges={saveChanges} fields={draftFields} />
           {report.stops.map((stop, i) => <StopRow key={`${report.id}-${stop.id}`} stop={stop} index={i}
-            disabled={saving} saveChanges={saveChanges} removeStop={removeStop}
+            disabled={saving || savingDraft} saveChanges={saveChanges} removeStop={removeStop}
            allowDelete fields={draftFields} />)}
           <ReturnRow key={`return-${report.id}`} report={report} depotAddress={garageAddress}
-            disabled={saving} saveChanges={saveChanges} fields={draftFields} />
+            disabled={saving || savingDraft} saveChanges={saveChanges} fields={draftFields} />
           <AddStopForm key={`add-stop-${report.id}`}
             disabled={saving || savingDraft || report.stops.length + draftStopIds.length >= 100} save={saveStopAction} />
           </>}
@@ -990,8 +1000,8 @@ export default function DriverReport({ initialReportId, initialDate, returnMonth
           <button type="button" className="driver-button driver-secondary" aria-pressed="true" disabled>
             修改中
           </button>
-          <button type="button" className="driver-button" disabled={saving || !dirty} onClick={() => saveChanges()}>
-            {saving ? "保存中…" : "保存"}
+          <button type="button" className="driver-button" disabled={saving || savingDraft || !dirty} onClick={() => saveChanges()}>
+            {saving || savingDraft ? "保存中…" : "保存"}
           </button>
         </div>}
     </>}
