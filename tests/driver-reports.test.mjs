@@ -27,7 +27,7 @@ function load(relative, mocks = {}, globals = {}) {
       name === "./report.module.css" ? { default: { report: "driver-report", floatingActions: "driver-report-actions",
         dateAndPassengers: "driver-report-date-passengers", driverFields: "driver-report-driver-fields",
         dutyTimes: "driver-report-duty-times" } } : require(name),
-    Request, Response, Headers, URL, Date, Intl, process, queueMicrotask, console: { error() {} }, ...globals,
+    Request, Response, Headers, URL, Date, Intl, Error, process, queueMicrotask, console: { error() {} }, ...globals,
   });
   return compiled.exports;
 }
@@ -66,7 +66,8 @@ const walkElements = node => !React.isValidElement(node) ? [] :
   [node, ...React.Children.toArray(node.props.children).flatMap(walkElements)];
 
 function draftHarness({ storage = memoryStorage(), user = id, saved = fixture, savedReports, details = [],
-  cloudDrafts = [], createdReport, initialReportId, initialDate, status = 200, disableHeaderAfterDraft = false } = {}) {
+  cloudDrafts = [], createdReport, initialReportId, initialDate, status = 200, disableHeaderAfterDraft = false,
+  hasOrders = true, beforeDraftSave, confirm = () => { throw new Error("Navigation must not discard the draft."); } } = {}) {
   const states = [], refs = [], effects = [], events = new Map();
   const headerInputs = [], tableInputs = [];
   let stateCursor = 0, refCursor = 0, authChange, cleanup, headerDisabled = false;
@@ -98,8 +99,7 @@ function draftHarness({ storage = memoryStorage(), user = id, saved = fixture, s
     } }) },
   }, {
     document, sessionStorage: storage, AbortController,
-    window: { addEventListener: document.addEventListener, removeEventListener: document.removeEventListener,
-      confirm: () => { throw new Error("Navigation must not discard the draft."); } },
+    window: { addEventListener: document.addEventListener, removeEventListener: document.removeEventListener, confirm },
     location: { replace() {} }, setInterval: () => 1, clearInterval() {},
     FormData: class {
       constructor(form) {
@@ -111,11 +111,12 @@ function draftHarness({ storage = memoryStorage(), user = id, saved = fixture, s
     fetch: async (url, options) => {
       if (options?.method) requests.push({ url, options });
       if (options?.method === "POST") {
-        if (url === "/api/driver/report-drafts") {
+        if (url === "/api/driver/report-vehicle-drafts") {
           if (disableHeaderAfterDraft) headerDisabled = true;
+          if (beforeDraftSave) await beforeDraftSave();
           return Response.json({ draft: JSON.parse(options.body).draft });
         }
-        if (createdReport && url === "/api/driver/report-submit")
+        if (createdReport && url === "/api/driver/report-vehicle-submit")
           return Response.json({ report: createdReport });
         return Response.json(status === 200 ? { report: { ...saved, version: saved.version + 1 } } : { error: "Save failed." }, { status });
       }
@@ -135,7 +136,16 @@ function draftHarness({ storage = memoryStorage(), user = id, saved = fixture, s
         const date = new URL(`https://driver.example${url}`).searchParams.get("date");
         return Response.json({ ...defaultsFixture, serviceDate: date });
       }
-      return Response.json({ reports: savedReports ?? (saved ? [saved] : []), depot: null, drafts: cloudDrafts });
+      if (url.startsWith("/api/driver/report-vehicle-options")) {
+        const date = new URL(`https://driver.example${url}`).searchParams.get("date");
+        return Response.json({ serviceDate: date, vehicles: [{ id, name: "Test", plate: "Linked plate" }], hasOrders });
+      }
+      if (url === "/api/driver/report-vehicle-drafts") return Response.json({
+        drafts: cloudDrafts.map((draft, index) => draft.draftId ? draft : {
+          ...draft, draftId: id.replace(/1$/, String(index + 2)), legacyBase: draft,
+        }),
+      });
+      return Response.json({ reports: savedReports ?? (saved ? [saved] : []), depot: null, drafts: [] });
     },
   }).default;
   function render() {
@@ -163,7 +173,7 @@ function draftHarness({ storage = memoryStorage(), user = id, saved = fixture, s
       },
     };
     refs[1].current = { querySelectorAll: () => headerInputs, reportValidity: () => true };
-    effects[3]?.();
+    effects[4]?.();
     return tree;
   }
   async function loadPage() {
@@ -172,7 +182,7 @@ function draftHarness({ storage = memoryStorage(), user = id, saved = fixture, s
     return render();
   }
   async function loadDefaults() {
-    render(); effects[2]();
+    render(); effects[2](); effects[3]();
     await new Promise(done => setImmediate(done));
     return render();
   }
@@ -345,6 +355,430 @@ test("cloud draft migration scopes draft saves and removes linked drafts after r
   }
 });
 
+test("vehicle draft storage preserves old drafts and isolates same-day drafts and concurrent edits", async () => {
+  const db = new PGlite();
+  try {
+    await db.exec(`
+      create role authenticated;
+      create role anon;
+      create schema auth;
+      create table auth.users(id uuid primary key);
+      create function auth.uid() returns uuid language sql stable as $$
+        select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid
+      $$;
+      create table public.drivers(id uuid, region_id uuid, primary key(id, region_id));
+      create table public.vehicles(id uuid primary key,region_id uuid,name text,plate text,status text);
+      create table public.driver_auth_links(user_id uuid,driver_id uuid,region_id uuid,status text);
+      create table public.driver_report_events(report_id uuid,actor_user_id uuid,request_id uuid,
+        command jsonb,before_data jsonb,after_data jsonb);
+      create function public.driver_identity() returns table(driver_id uuid, region_id uuid)
+        language sql stable as $$
+          select current_setting('app.driver_id')::uuid, current_setting('app.region_id')::uuid
+        $$;
+      create table public.driver_daily_reports(
+        id uuid primary key default gen_random_uuid(), driver_id uuid not null, region_id uuid not null, service_date date not null,
+        version bigint not null default 1, returned_at timestamptz, updated_at timestamptz default now(),
+        header jsonb not null default '{}'::jsonb,
+        departed_at timestamptz,departure_address text,departure_km numeric,return_address text,return_km numeric,
+        stops jsonb default '[]'::jsonb,rests jsonb default '[]'::jsonb,created_by uuid,updated_by uuid,
+        foreign key(driver_id, region_id) references public.drivers(id, region_id)
+      );
+      create function public.driver_orders(date,uuid) returns setof integer language sql as $$
+        select 1 where current_setting('app.orders',true)='assigned'
+      $$;
+      create function public.driver_historical_orders_v2(date) returns setof integer language sql as $$
+        select 1 where current_setting('app.orders',true)='historical'
+      $$;
+      create function public.validate_driver_report(r public.driver_daily_reports) returns void language plpgsql as $$
+        begin if r.return_km<r.departure_km then raise exception 'Odometer out of order' using errcode='22023'; end if; end
+      $$;
+      create function public.linked_report_header(r public.driver_daily_reports) returns jsonb language sql as $$
+        select case when r.header->>'assignmentId' is not null
+          then r.header||jsonb_build_object('vehicleNumber','B') else r.header end
+      $$;
+      create function public.apply_driver_report_header_fields(r public.driver_daily_reports,h jsonb,stamp timestamptz)
+        returns public.driver_daily_reports language plpgsql as $$
+          begin r.service_date:=(h->>'serviceDate')::date; r.header:=h-'serviceDate'; return r; end
+        $$;
+      create function public.report_order_options(r public.driver_daily_reports) returns jsonb
+        language sql as $$ select '[]'::jsonb $$;
+      create function public.driver_report_projection(r public.driver_daily_reports) returns jsonb language sql as $$
+        select jsonb_build_object('id',r.id,'version',r.version,'header',public.linked_report_header(r),'orderOptions',public.report_order_options(r))
+      $$;
+      create function public.staff_operation_report_command(command jsonb) returns jsonb language sql as $$
+        select to_jsonb(array['orderOptions','departureAddress','departureKm','returnedAt'])
+      $$;
+      create function public.driver_report_draft_save_checked(date,uuid,bigint,text,jsonb,jsonb,jsonb)
+        returns jsonb language sql as $$ select null::jsonb $$;
+      create function public.driver_report_submit_complete(uuid,bigint,uuid,date,jsonb,jsonb)
+        returns jsonb language sql as $$ select null::jsonb $$;
+      create function public.driver_report_command(uuid,bigint,uuid,text,jsonb)
+        returns jsonb language sql as $$ select null::jsonb $$;
+    `);
+    await db.exec(readFileSync(new URL("../supabase/migrations/20261215000000_driver_report_cloud_drafts.sql", import.meta.url), "utf8"));
+    const regionId = id.replace(/1$/, "9");
+    const secondDriver = id.replace(/1$/, "3");
+    await db.query("insert into auth.users(id) values ($1),($2)", [id, secondDriver]);
+    await db.query("insert into public.drivers(id,region_id) values ($1,$3),($2,$3)", [id, secondDriver, regionId]);
+    await db.query("insert into public.driver_auth_links(user_id,driver_id,region_id,status) values ($1,$1,$3,'active'),($2,$2,$3,'active')", [id, secondDriver, regionId]);
+    await db.query(`insert into public.vehicles(id,region_id,name,plate,status) values
+      ($1,$3,'Active','A','运营中'),($2,$3,'Inactive','B','停运中'),
+      ($4,$5,'Other region','C','运营中')`, [id, secondDriver, regionId, id.replace(/1$/, "4"), id.replace(/1$/, "5")]);
+    await db.query("select set_config('app.driver_id',$1,false),set_config('app.region_id',$2,false),set_config('request.jwt.claim.sub',$1,false)", [id, regionId]);
+    await db.query("select public.driver_report_draft_save($1,null,0,'','{\"address\":\"legacy\"}','[]')", [fixture.serviceDate]);
+    await db.query(`insert into public.driver_report_drafts(driver_id,region_id,service_date,updated_by)
+      values ($1,$2,$3,$1)`, [secondDriver, regionId, fixture.serviceDate]);
+    const linkedReport = id.replace(/1$/, "6");
+    const duplicateOne = id.replace(/1$/, "7");
+    const duplicateTwo = id.replace(/1$/, "8");
+    await db.query(`insert into public.driver_daily_reports(id,driver_id,region_id,service_date,version,header)
+      values ($1,$4,$5,$6,1,jsonb_build_object('assignmentId',$4::uuid::text,'vehicleNumber','stale')),
+       ($2,$4,$5,$6,1,'{"vehicleNumber":"A"}'),($3,$4,$5,$6,1,'{"vehicleNumber":"A"}')`,
+    [linkedReport, duplicateOne, duplicateTwo, id, regionId, fixture.serviceDate]);
+    await db.exec(readFileSync(new URL("../supabase/migrations/20270116000000_driver_report_vehicle_drafts.sql", import.meta.url), "utf8"));
+    const vehicles = (await db.query("select public.driver_report_vehicles() as vehicles")).rows[0].vehicles;
+    assert.deepEqual(vehicles, [{ id, name: "Active", plate: "A" }]);
+    const rows = (await db.query("select id,header,vehicle_id,version from public.driver_daily_reports order by id")).rows;
+    const linked = rows.find(row => row.id === linkedReport);
+    assert.equal(linked.header.vehicleNumber, "B");
+    assert.equal(linked.header.assignmentId, null);
+    assert.equal(linked.vehicle_id, secondDriver);
+    assert.equal(Number(linked.version), 2);
+    assert.equal(rows.find(row => row.id === duplicateOne).vehicle_id, null);
+    assert.equal(rows.find(row => row.id === duplicateTwo).vehicle_id, null);
+    const backup = (await db.query("select original_report,displayed_header from public.driver_report_vehicle_migration_backup where report_id=$1", [linkedReport])).rows[0];
+    assert.equal(backup.original_report.header.vehicleNumber, "stale");
+    assert.equal(backup.displayed_header.vehicleNumber, "B");
+    const insertReport = `insert into public.driver_daily_reports
+      (id,driver_id,region_id,service_date,version,header,vehicle_id)
+      values ($1,$2,$3,$4,1,jsonb_build_object('vehicleNumber',$5::text),$6)`;
+    await assert.rejects(db.query(insertReport, [id.replace(/1$/, "4"), id, regionId, fixture.serviceDate, "A", id]),
+      error => error.code === "23505");
+    await assert.rejects(db.query(insertReport, [id.replace(/1$/, "4"), id, regionId, fixture.serviceDate, "B", secondDriver]),
+      error => error.code === "PVS04");
+    await db.query("update public.driver_daily_reports set header=header||'{\"driverName\":\"Edited\"}' where id=$1", [duplicateOne]);
+    await db.query("update public.driver_daily_reports set header=header||'{\"driverName\":\"Edited\"}' where id=$1", [linkedReport]);
+    await db.query(insertReport, [id.replace(/1$/, "4"), id, regionId, "2026-10-28", "A", id]);
+    await assert.rejects(db.query("update public.driver_daily_reports set service_date=$1 where id=$2",
+      [fixture.serviceDate, id.replace(/1$/, "4")]), error => error.code === "23505");
+    await assert.rejects(db.query("update public.driver_daily_reports set header=jsonb_build_object('vehicleNumber','B') where id=$1",
+      [id.replace(/1$/, "4")]), error => error.code === "PVS04");
+    await assert.rejects(db.query("select public.driver_report_draft_delete($1)", [fixture.serviceDate]),
+      error => error.code === "PVS03");
+    await db.query("delete from public.drivers where id=$1 and region_id=$2", [secondDriver, regionId]);
+    assert.equal((await db.query("select count(*)::int as count from public.driver_report_drafts where driver_id=$1", [secondDriver])).rows[0].count, 0);
+    const migrated = (await db.query("select public.driver_report_vehicle_drafts() as drafts")).rows[0].drafts;
+    assert.equal(migrated.length, 1);
+    assert.equal(migrated[0].fields.address, "legacy");
+    const secondId = id.replace(/1$/, "2");
+    const save = "select public.driver_report_vehicle_draft_save($1,$2,null,0,'',$3::jsonb,'[]',$4::jsonb) as draft";
+    const second = (await db.query(save, [secondId, fixture.serviceDate, '{"address":"second"}', null])).rows[0].draft;
+    assert.equal((await db.query("select jsonb_array_length(public.driver_report_vehicle_drafts()) as count")).rows[0].count, 2);
+    await assert.rejects(db.query(save, [secondId, fixture.serviceDate, '{"address":"overwrite"}', null]),
+      error => error.code === "40001");
+    await db.query("select public.driver_report_vehicle_draft_delete($1,$2::jsonb)", [secondId, JSON.stringify(second)]);
+    const remaining = (await db.query("select public.driver_report_vehicle_drafts() as drafts")).rows[0].drafts;
+    assert.equal(remaining.length, 1);
+    assert.equal(remaining[0].draftId, migrated[0].draftId);
+    const firstDraftId = id.replace(/1$/, "a");
+    const nextDraftId = id.replace(/1$/, "b");
+    const thirdDraftId = id.replace(/1$/, "c");
+    const secondVehicle = id.replace(/1$/, "d");
+    const requestId = id.replace(/1$/, "e");
+    const day = "2026-10-29";
+    await db.query("insert into public.vehicles values ($1,$2,'Second active','C','运营中')", [secondVehicle, regionId]);
+    const firstDraft = (await db.query(save, [firstDraftId, day, '{"address":"first"}', null])).rows[0].draft;
+    const nextDraft = (await db.query(save, [nextDraftId, day, '{"address":"next"}', null])).rows[0].draft;
+    const payload = {
+      header: { serviceDate: day, vehicleNumber: "A", driverName: "Driver", passengerCount: null },
+      departure: { address: "Start", km: 100, departedAt: `${day}T09:00:00+09:00` },
+      return: { address: "Finish", km: 120, returnedAt: `${day}T18:00:00+09:00` },
+      stops: [],
+    };
+    const submit = "select public.driver_report_vehicle_submit(null,0,$1,$2,$3,$4,$5::jsonb,$6::jsonb) as report";
+    const args = [requestId, firstDraftId, id, false, JSON.stringify(firstDraft), JSON.stringify(payload)];
+    await assert.rejects(db.query(submit, args), error => error.code === "PVS05");
+    const badPayload = { ...payload, return: { ...payload.return, km: 90 } };
+    await assert.rejects(db.query(submit, [requestId, firstDraftId, id, true, JSON.stringify(firstDraft), JSON.stringify(badPayload)]),
+      error => error.code === "22023");
+    assert.equal((await db.query("select count(*)::int as count from public.driver_daily_reports where service_date=$1", [day])).rows[0].count, 0);
+    const firstResult = (await db.query(submit, [requestId, firstDraftId, id, true, JSON.stringify(firstDraft), JSON.stringify(payload)])).rows[0].report;
+    const retried = (await db.query(submit, [requestId, firstDraftId, id, true, JSON.stringify(firstDraft), JSON.stringify(payload)])).rows[0].report;
+    assert.equal(retried.id, firstResult.id);
+    await db.query("select set_config('app.orders','historical',false)");
+    const nextPayload = { ...payload, header: { ...payload.header, vehicleNumber: "C" } };
+    const nextResult = (await db.query(submit, [id.replace(/1$/, "f"), nextDraftId, secondVehicle, false,
+      JSON.stringify(nextDraft), JSON.stringify(nextPayload)])).rows[0].report;
+    assert.notEqual(nextResult.id, firstResult.id);
+    const thirdDraft = (await db.query(save, [thirdDraftId, day, '{"address":"third"}', null])).rows[0].draft;
+    await assert.rejects(db.query(submit, [id.replace(/1$/, "0"), thirdDraftId, id, false,
+      JSON.stringify(thirdDraft), JSON.stringify(payload)]), error => error.code === "23505");
+    const afterSubmit = (await db.query("select public.driver_report_vehicle_drafts() as drafts")).rows[0].drafts;
+    assert.ok(afterSubmit.some(item => item.draftId === thirdDraftId));
+    assert.ok(afterSubmit.some(item => item.draftId === migrated[0].draftId));
+    assert.equal(afterSubmit.some(item => item.draftId === firstDraftId || item.draftId === nextDraftId), false);
+    await db.query("select set_config('app.driver_id',$1,false),set_config('request.jwt.claim.sub',$1,false)", [secondDriver]);
+    assert.equal((await db.query("select jsonb_array_length(public.driver_report_vehicle_drafts()) as count")).rows[0].count, 0);
+    await assert.rejects(db.query(save, [migrated[0].draftId, fixture.serviceDate, '{}', null]),
+      error => error.code === "42501");
+  } finally {
+    await db.close();
+  }
+});
+
+test("vehicle options count historical orders and fail closed when any lookup fails", async () => {
+  for (const mode of ["none", "assigned", "historical", "failure", "wrong-date"]) {
+    const route = load("app/api/driver/report-vehicle-options/route.ts", {
+      "@/lib/api-response": { jsonResponse },
+      "@/lib/driver/reports": reports,
+      "@/lib/driver/authorization": { requireDriver: async () => ({
+        supabase: { rpc: async name => {
+          if (mode === "failure" && name === "driver_historical_orders_v2")
+            return { data: null, error: { code: "test" } };
+          if (name === "driver_report_vehicles") return { data: [{ id, name: "Vehicle", plate: "A" }], error: null };
+          const present = name === "driver_orders" ? mode === "assigned" : mode === "historical" || mode === "wrong-date";
+          return { data: present ? [{ order_id: id, service_date: mode === "wrong-date" ? "2026-10-28" : fixture.serviceDate }] : [], error: null };
+        } },
+      }) },
+    });
+    const response = await route.GET(new Request(`http://localhost/api/driver/report-vehicle-options?date=${fixture.serviceDate}`));
+    if (mode === "failure" || mode === "wrong-date") assert.ok(response.status >= 500);
+    else {
+      assert.equal(response.status, 200);
+      assert.equal((await response.json()).hasOrders, mode !== "none");
+    }
+  }
+});
+
+test("vehicle draft API requires the matching snapshot and reports save conflicts", async () => {
+  const draft = { draftId: id, reportId: null, version: 0, serviceDate: fixture.serviceDate,
+    assignment: "", fields: {}, stopIds: [] };
+  const calls = [];
+  const route = load("app/api/driver/report-vehicle-drafts/route.ts", {
+    "@/lib/api-response": { jsonResponse },
+    "@/lib/driver/authorization": { requireDriver: async () => ({
+      supabase: { rpc: async (name, args) => {
+        calls.push({ name, args });
+        return { data: null, error: { code: "40001" } };
+      } },
+    }) },
+    "@/lib/driver/assignment-action": { isDriverActionOrigin: () => true },
+    "@/lib/driver/test-runtime": { isDriverPwaTestMode: () => true },
+    "@/lib/driver/report-draft": reportDrafts,
+  });
+  const request = body => new Request("http://localhost/api/driver/report-vehicle-drafts", {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+  });
+  assert.equal((await route.POST(request({ draft, expected: { ...draft, draftId: id.replace(/1$/, "2") } }))).status, 400);
+  assert.equal(calls.length, 0);
+  const response = await route.POST(request({ draft, expected: draft }));
+  assert.equal(response.status, 409);
+  assert.match((await response.json()).error, /本机内容仍然保留/);
+  assert.equal(calls[0].args.target_draft, draft.draftId);
+  assert.equal(calls[0].args.expected_draft.draftId, draft.draftId);
+});
+
+test("vehicle submission reports no-order confirmation and rejects new reports without a vehicle", async () => {
+  const draft = { draftId: id, reportId: null, version: 0, serviceDate: fixture.serviceDate,
+    assignment: "", fields: {}, stopIds: [] };
+  const command = {
+    reportId: null, expectedVersion: 0, requestId: id, draft, vehicleId: id, confirmNoOrders: false,
+    payload: {
+      header: { serviceDate: fixture.serviceDate, vehicleNumber: "A", driverName: "Driver", passengerCount: null },
+      departure: { address: "Start", km: 100, departedAt: fixture.departedAt },
+      return: { address: "Finish", km: 120, returnedAt: fixture.returnedAt }, stops: [],
+    },
+  };
+  let calls = 0;
+  const route = load("app/api/driver/report-vehicle-submit/route.ts", {
+    "@/lib/api-response": { jsonResponse },
+    "@/lib/driver/reports": reports,
+    "@/lib/driver/authorization": { requireDriver: async () => ({
+      supabase: { rpc: async () => { calls++; return { data: null, error: { code: "PVS05" } }; } },
+    }) },
+    "@/lib/driver/assignment-action": { isDriverActionOrigin: () => true },
+    "@/lib/driver/test-runtime": { isDriverPwaTestMode: () => true },
+  });
+  const request = body => new Request("http://localhost/api/driver/report-vehicle-submit", {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+  });
+  assert.equal((await route.POST(request({ ...command, vehicleId: null }))).status, 400);
+  assert.equal(calls, 0);
+  const response = await route.POST(request(command));
+  assert.equal(response.status, 409);
+  assert.equal((await response.json()).needsOrderConfirmation, true);
+});
+
+test("switching between same-day drafts preserves the current draft and its fields", async () => {
+  const firstId = id.replace(/1$/, "2");
+  const secondId = id.replace(/1$/, "3");
+  const base = { reportId: null, version: 0, serviceDate: fixture.serviceDate, assignment: "", stopIds: [] };
+  const h = draftHarness({ saved: null, initialDate: fixture.serviceDate, cloudDrafts: [
+    { ...base, draftId: firstId, fields: { "report-checkout/address": "First" } },
+    { ...base, draftId: secondId, fields: { "report-checkout/address": "Second" } },
+  ] });
+  let html = renderToStaticMarkup(await h.loadPage());
+  assert.match(html, /value="First"/);
+  h.field("report-checkout", "address", "First updated");
+  h.field("report-checkout", "km", "123");
+  await h.edit();
+  const select = walkElements(h.render()).find(node => node.type === "button" &&
+    Array.isArray(node.props.children) && node.props.children.join("").startsWith("草稿 2"));
+  select.props.onClick();
+  await new Promise(done => setImmediate(done));
+  html = renderToStaticMarkup(h.render());
+  assert.match(html, /value="Second"/);
+  const saved = h.requests.find(request => request.url === "/api/driver/report-vehicle-drafts");
+  const body = JSON.parse(saved.options.body);
+  assert.equal(body.draft.draftId, firstId);
+  assert.equal(body.draft.fields["report-checkout/address"], "First updated");
+  assert.equal(reportDrafts.readReportDraft(h.storage, id, firstId).fields["report-checkout/km"], "123");
+});
+
+test("editing during an asynchronous draft save blocks switching and preserves the latest fields", async () => {
+  let release;
+  const pending = new Promise(resolve => { release = resolve; });
+  const firstId = id.replace(/1$/, "2");
+  const secondId = id.replace(/1$/, "3");
+  const base = { reportId: null, version: 0, serviceDate: fixture.serviceDate, assignment: "", stopIds: [] };
+  const h = draftHarness({ saved: null, initialDate: fixture.serviceDate, beforeDraftSave: () => pending,
+    cloudDrafts: [
+      { ...base, draftId: firstId, fields: { "report-checkout/address": "First" } },
+      { ...base, draftId: secondId, fields: { "report-checkout/address": "Second" } },
+    ] });
+  await h.loadPage();
+  h.field("report-checkout", "address", "Before save");
+  await h.edit();
+  const select = walkElements(h.render()).find(node => node.type === "button" &&
+    Array.isArray(node.props.children) && node.props.children.join("").startsWith("草稿 2"));
+  select.props.onClick();
+  h.field("report-checkout", "address", "Edited during save");
+  release();
+  await new Promise(done => setImmediate(done));
+  assert.match(renderToStaticMarkup(h.render()), /保存期间内容发生变化/);
+  assert.equal(reportDrafts.readReportDraft(h.storage, id, firstId).fields["report-checkout/address"], "Edited during save");
+  assert.ok(walkElements(h.render()).some(node => node.type === "button" &&
+    Array.isArray(node.props.children) && node.props.children.join("").startsWith("草稿 2")));
+});
+
+test("changing the date does not mistake the controlled date reset for a concurrent edit", async () => {
+  let release;
+  const pending = new Promise(resolve => { release = resolve; });
+  const h = draftHarness({ saved: null, initialDate: fixture.serviceDate, beforeDraftSave: () => pending });
+  await h.loadPage();
+  h.field("report-checkout", "address", "Keep this draft");
+  await h.edit();
+  const nextDate = "2026-10-29";
+  h.field("report-header", "serviceDate", nextDate);
+  const switching = h.selectDate(nextDate);
+  h.field("report-header", "serviceDate", fixture.serviceDate);
+  release();
+  await switching;
+  const html = renderToStaticMarkup(h.render());
+  assert.doesNotMatch(html, /保存期间内容发生变化/);
+  assert.match(html, /value="2026-10-29"/);
+  assert.equal(reportDrafts.readReportDrafts(h.storage, id)[0].draft.fields["report-checkout/address"], "Keep this draft");
+});
+
+test("editing during an asynchronous explicit draft save retains the newer local changes", async () => {
+  let release;
+  const pending = new Promise(resolve => { release = resolve; });
+  const h = draftHarness({ saved: null, initialDate: fixture.serviceDate, beforeDraftSave: () => pending });
+  await h.loadPage();
+  h.field("report-checkout", "address", "Before save");
+  await h.edit();
+  const button = walkElements(h.render()).find(node => node.type === "button" && node.props.children === "保存草稿");
+  button.props.onClick();
+  const pendingButtons = walkElements(h.render()).filter(node => node.type === "button");
+  assert.equal(pendingButtons.find(node => node.props.children === "刷新日報").props.disabled, true);
+  assert.equal(pendingButtons.find(node => node.props.children === "＋ 新建日报").props.disabled, true);
+  h.field("report-checkout", "address", "Edited during save");
+  release();
+  await new Promise(done => setImmediate(done));
+  assert.match(renderToStaticMarkup(h.render()), /保存期间内容发生变化/);
+  assert.equal(reportDrafts.readReportDrafts(h.storage, id)[0].draft.fields["report-checkout/address"], "Edited during save");
+});
+
+test("an outdated linked draft does not block access to the day's reports", async () => {
+  const draftId = id.replace(/1$/, "2");
+  const h = draftHarness({ cloudDrafts: [{
+    draftId, reportId: fixture.id, version: fixture.version + 1, serviceDate: fixture.serviceDate,
+    assignment: "", fields: { "report-header/driverName": "Preserve draft" }, stopIds: [],
+  }] });
+  const html = renderToStaticMarkup(await h.loadPage());
+  assert.match(html, /草稿对应的日报已变化/);
+  assert.match(html, /value="Synthetic depot"/);
+  assert.equal(h.states[1], fixture.id);
+  assert.equal(h.requests.length, 0);
+});
+
+test("sign-out clears all locally stored vehicle drafts without touching unrelated data", async () => {
+  const h = draftHarness({ saved: null, initialDate: fixture.serviceDate });
+  await h.loadPage();
+  h.field("report-checkout", "address", "Private draft");
+  await h.edit();
+  h.storage.setItem("unrelated", "retain");
+  assert.equal(reportDrafts.readReportDrafts(h.storage, id).length, 1);
+  h.signOut();
+  assert.equal(reportDrafts.readReportDrafts(h.storage, id).length, 0);
+  assert.equal(h.storage.getItem("unrelated"), "retain");
+});
+
+test("cancelling the no-order warning preserves the draft without submitting", async () => {
+  let confirmations = 0;
+  const h = draftHarness({ saved: null, initialDate: fixture.serviceDate, hasOrders: false,
+    confirm: () => { confirmations++; return false; } });
+  await h.loadPage();
+  await h.loadDefaults();
+  h.field("report-header", "serviceDate", fixture.serviceDate);
+  h.field("report-header", "vehicleId", id);
+  h.field("report-header", "driverName", "Driver");
+  h.field("report-header", "passengerCount", "");
+  h.field("report-checkout", "address", "Start");
+  h.field("report-checkout", "km", "100");
+  h.field("report-checkout", "departedAt", "09:00");
+  h.field("report-edit-return", "address", "Finish");
+  h.field("report-edit-return", "km", "120");
+  h.field("report-edit-return", "returnedAt", "18:00");
+  await h.edit();
+  const button = walkElements(h.render()).find(node => node.type === "button" && node.props.children === "提交日报");
+  button.props.onClick();
+  await new Promise(done => setImmediate(done));
+  assert.equal(confirmations, 1, renderToStaticMarkup(h.render()));
+  assert.equal(h.requests.some(request => request.url === "/api/driver/report-vehicle-submit"), false);
+  const saved = h.requests.find(request => request.url === "/api/driver/report-vehicle-drafts");
+  assert.equal(JSON.parse(saved.options.body).draft.fields["report-checkout/km"], "100");
+  assert.equal(reportDrafts.readReportDrafts(h.storage, id)[0].draft.fields["report-edit-return/km"], "120");
+});
+
+test("confirming a no-order report submits the selected vehicle without linking an order", async () => {
+  const createdReport = { ...fixture, vehicleId: id,
+    header: { vehicleNumber: "Linked plate", driverName: "Driver", passengerCount: null } };
+  const h = draftHarness({ saved: null, initialDate: fixture.serviceDate, hasOrders: false,
+    confirm: () => true, createdReport });
+  await h.loadPage();
+  await h.loadDefaults();
+  for (const [form, name, value] of [
+    ["report-header", "serviceDate", fixture.serviceDate], ["report-header", "vehicleId", id],
+    ["report-header", "driverName", "Driver"], ["report-header", "passengerCount", ""],
+    ["report-checkout", "address", "Start"], ["report-checkout", "km", "100"],
+    ["report-checkout", "departedAt", "09:00"], ["report-edit-return", "address", "Finish"],
+    ["report-edit-return", "km", "120"], ["report-edit-return", "returnedAt", "18:00"],
+  ]) h.field(form, name, value);
+  await h.edit();
+  const button = walkElements(h.render()).find(node => node.type === "button" && node.props.children === "提交日报");
+  button.props.onClick();
+  await new Promise(done => setImmediate(done));
+  const request = h.requests.find(item => item.url === "/api/driver/report-vehicle-submit");
+  assert.ok(request);
+  const command = JSON.parse(request.options.body);
+  assert.equal(command.confirmNoOrders, true);
+  assert.equal(command.vehicleId, id);
+  assert.equal(command.payload.header.vehicleNumber, "Linked plate");
+  assert.equal(Object.hasOwn(command.payload.header, "assignmentId"), false);
+  assert.equal(reportDrafts.readReportDrafts(h.storage, id).length, 0);
+});
+
 test("new daily report restores an incomplete cloud draft on another device", async () => {
   const date = "2026-10-25";
   const stopId = id.replace(/1$/, "2");
@@ -360,20 +794,20 @@ test("new daily report restores an incomplete cloud draft on another device", as
   assert.match(html, /value="Online stop"/);
 });
 
-test("legacy unlinked cloud draft is restored onto an existing same-day report", async () => {
+test("legacy unlinked cloud draft remains separate from an existing same-day report", async () => {
   const cloud = { reportId: null, version: 0, serviceDate: fixture.serviceDate, assignment: "",
     fields: { "report-checkout/address": "Restored hotel", "report-checkout/km": "100",
       "report-checkout/departedAt": "23:00" }, stopIds: [] };
   const h = draftHarness({ saved: fixture, cloudDrafts: [cloud] });
   const html = renderToStaticMarkup(await h.loadPage());
-  assert.equal(h.states[1], fixture.id);
+  assert.equal(h.states[1], null);
   assert.match(html, /value="Restored hotel"/);
-  h.field("report-edit-departure", "address", "Restored hotel");
+  h.field("report-checkout", "address", "Restored hotel");
   walkElements(h.render()).find(node => node.type === "button" && node.props.children === "保存草稿").props.onClick();
   await new Promise(done => setImmediate(done));
   const body = JSON.parse(h.requests[0].options.body);
-  assert.equal(body.draft.reportId, fixture.id);
-  assert.equal(body.draft.fields["report-edit-departure/address"], "Restored hotel");
+  assert.equal(body.draft.reportId, null);
+  assert.equal(body.draft.fields["report-checkout/address"], "Restored hotel");
   assert.equal(body.expected.reportId, null);
 });
 
@@ -383,7 +817,7 @@ test("legacy unlinked draft preserves its assignment even without other fields",
     fields: {}, stopIds: [] };
   const h = draftHarness({ saved: fixture, cloudDrafts: [cloud] });
   await h.loadPage();
-  assert.equal(h.states[14].fields["report-header/assignmentId"], assignment);
+  assert.equal(h.states[14].assignment, assignment);
 });
 
 test("saving an incomplete new report persists the cloud draft without creating a formal report", async () => {
@@ -397,7 +831,7 @@ test("saving an incomplete new report persists the cloud draft without creating 
     node.props["aria-label"] === undefined && node.props.children === "保存草稿");
   button.props.onClick();
   await new Promise(done => setImmediate(done));
-  assert.deepEqual(h.requests.map(request => request.url), ["/api/driver/report-drafts"]);
+  assert.deepEqual(h.requests.map(request => request.url), ["/api/driver/report-vehicle-drafts"]);
   const body = JSON.parse(h.requests[0].options.body).draft;
   assert.equal(body.reportId, null);
   assert.equal(body.fields["report-checkout/address"], "Partial departure");
@@ -419,7 +853,7 @@ test("complete report submits the captured header and both locations atomically"
   await h.loadDefaults();
   h.states[12] = id;
   for (const [form, name, value] of [
-    ["report-header", "serviceDate", date], ["report-header", "vehicleNumber", "Linked plate"],
+    ["report-header", "serviceDate", date], ["report-header", "vehicleId", id],
     ["report-header", "driverName", "Linked driver"], ["report-header", "passengerCount", ""],
     ["report-header", "assignmentId", id], ["report-checkout", "address", "車庫"],
     ["report-checkout", "km", "100"], ["report-checkout", "departedAt", "09:00"],
@@ -430,7 +864,7 @@ test("complete report submits the captured header and both locations atomically"
   button.props.onClick();
   await new Promise(done => setImmediate(done));
   assert.deepEqual(h.requests.map(request => request.url),
-    ["/api/driver/report-drafts", "/api/driver/report-submit"]);
+    ["/api/driver/report-vehicle-drafts", "/api/driver/report-vehicle-submit"]);
   const command = JSON.parse(h.requests[1].options.body);
   assert.equal(command.payload.header.vehicleNumber, "Linked plate");
   assert.equal(command.payload.header.driverName, "Linked driver");
@@ -451,7 +885,7 @@ test("resetting a new report on the same day retains loaded defaults", async () 
   const button = walkElements(h.render()).find(node => node.type === "button" && node.props.children === "＋ 新建日报");
   await button.props.onClick();
   assert.equal(h.states[11].serviceDate, today);
-  assert.equal(h.states[12], id);
+  assert.equal(h.states[12], "");
 });
 
 test("history link opens and saves a private draft beyond the recent list", async () => {
@@ -480,7 +914,7 @@ test("opening an explicit report does not override it with a local draft for ano
   const h = draftHarness({ storage, initialReportId: target.id, savedReports: [fixture], details: [target, oldDraft] });
   const html = renderToStaticMarkup(await h.loadPage());
   assert.match(html, /value="Target depot"/);
-  assert.match(html, /本机草稿仍已保留/);
+  assert.match(html, /草稿 1 · 车辆待选择/);
   assert.equal(h.states[1], target.id);
   assert.notEqual(storage.length, 0);
 });
@@ -497,7 +931,7 @@ test("incomplete report fields survive app switches, navigation and reload witho
   await h.loadPage();
   await h.selectReport(id);
   h.field("report-header", "serviceDate", fixture.serviceDate);
-  h.field("report-header", "vehicleNumber", "Draft plate");
+  h.field("report-header", "driverName", "Draft driver");
   h.field("report-header", "passengerCount", "");
   h.field("report-header", "dutyStartTime", "2");
   h.field("report-header", "dutyEndTime", "0215");
@@ -514,7 +948,7 @@ test("incomplete report fields survive app switches, navigation and reload witho
   assert.equal(h.states[9], true);
   const restored = draftHarness({ storage: h.storage });
   const html = renderToStaticMarkup(await restored.loadPage());
-  for (const value of ["Draft plate", "Unsaved depot", "Unsaved return", "0215"])
+  for (const value of ["Draft driver", "Unsaved depot", "Unsaved return", "0215"])
     assert.ok(html.includes(`value="${value}"`), value);
   assert.match(html, /name="dutyStartTime"[^>]*value="2"/);
   assert.match(html, /name="dutyEndTime"[^>]*value="0215"/);
@@ -534,14 +968,14 @@ test("draft storage is account-isolated, rejects stale versions and is cleared o
   assert.doesNotMatch(renderToStaticMarkup(await other.loadPage()), /Private draft/);
   const changed = draftHarness({ storage: h.storage, saved: { ...fixture, version: 2 } });
   const html = renderToStaticMarkup(await changed.loadPage());
-  assert.match(html, /服务器日報已有更新/);
+  assert.match(html, /草稿对应的日报已变化/);
   assert.doesNotMatch(html, /value="Private draft"/);
   assert.equal(h.storage.length, 1, "conflicting draft is not silently discarded");
   h.signOut();
   assert.equal(h.storage.length, 0);
 });
 
-test("legacy local and cloud draft conflict never overwrites the cloud draft", async () => {
+test("different legacy local and cloud drafts remain separate without overwriting", async () => {
   const storage = memoryStorage();
   storage.setItem(`driver-report-draft:${id}`, JSON.stringify({
     reportId: id, version: fixture.version, serviceDate: fixture.serviceDate, starting: false,
@@ -551,13 +985,17 @@ test("legacy local and cloud draft conflict never overwrites the cloud draft", a
     assignment: "", fields: { "report-header/vehicleNumber": "Other device edit" }, stopIds: [] };
   const h = draftHarness({ storage, cloudDrafts: [cloud] });
   const html = renderToStaticMarkup(await h.loadPage());
-  assert.match(html, /本机草稿与线上草稿不一致/);
+  assert.match(html, /草稿 1/);
+  assert.match(html, /草稿 2/);
   h.field("report-header", "vehicleNumber", "Local edit");
   const tree = h.render();
   walkElements(tree).find(node => node.type === "button" && node.props.children === "保存草稿").props.onClick();
   await new Promise(done => setImmediate(done));
-  assert.equal(h.requests.length, 0);
-  assert.equal(JSON.parse(storage.getItem(`driver-report-draft:${id}`)).fields["report-header/vehicleNumber"], "Local edit");
+  assert.equal(h.requests.length, 1);
+  const saved = JSON.parse(h.requests[0].options.body);
+  assert.equal(saved.expected, null);
+  assert.notEqual(saved.draft.draftId, id.replace(/1$/, "2"));
+  assert.equal(reportDrafts.readReportDrafts(storage, id)[0].draft.fields["report-header/vehicleNumber"], "Local edit");
 });
 
 test("new report draft restores its date, selected order and incomplete departure", async () => {
@@ -585,6 +1023,7 @@ test(`report submission ${status === 200 ? "clears" : "retains"} the local draft
   const h = draftHarness({ status });
   await h.loadPage();
   await h.selectReport(id);
+  await h.loadDefaults();
   for (const [form, name, value] of [
     ["report-header", "serviceDate", fixture.serviceDate], ["report-header", "vehicleNumber", "Draft"],
     ["report-header", "driverName", ""], ["report-header", "passengerCount", ""],
@@ -603,18 +1042,18 @@ test("adding a stop remains a draft and preserves other unfinished fields", asyn
   const h = draftHarness();
   await h.loadPage();
   await h.selectReport(id);
-  h.field("report-header", "vehicleNumber", "Unfinished plate");
+  h.field("report-header", "driverName", "Unfinished driver");
   const tree = await h.edit();
   const save = walkElements(tree).find(node => node.type?.name === "AddStopForm").props.save;
   await save("add_stop", {});
   const after = h.render();
   walkElements(after).find(node => node.type === "button" && node.props.children === "保存草稿").props.onClick();
   await new Promise(done => setImmediate(done));
-  const stored = JSON.parse(h.storage.getItem(`driver-report-draft:${id}`));
+  const stored = reportDrafts.readReportDrafts(h.storage, id)[0].draft;
   assert.equal(stored.version, 1);
-  assert.equal(stored.fields["report-header/vehicleNumber"], "Unfinished plate");
+  assert.equal(stored.fields["report-header/driverName"], "Unfinished driver");
   assert.equal(stored.stopIds.length, 1);
-  assert.deepEqual(h.requests.map(request => request.url), ["/api/driver/report-drafts"]);
+  assert.deepEqual(h.requests.map(request => request.url), ["/api/driver/report-vehicle-drafts"]);
 });
 
 test("incomplete stop prevents submission and preserves the online draft", async () => {
@@ -624,7 +1063,7 @@ test("incomplete stop prevents submission and preserves the online draft", async
   await h.loadDefaults();
   h.states[12] = id;
   for (const [form, name, value] of [
-    ["report-header", "serviceDate", fixture.serviceDate], ["report-header", "vehicleNumber", ""],
+    ["report-header", "serviceDate", fixture.serviceDate], ["report-header", "vehicleId", id],
     ["report-header", "driverName", ""], ["report-header", "passengerCount", ""],
     ["report-checkout", "address", "Hotel A"], ["report-checkout", "km", "100"],
     ["report-checkout", "departedAt", "09:00"], ["report-edit-return", "address", "Hotel B"],
@@ -639,7 +1078,7 @@ test("incomplete stop prevents submission and preserves the online draft", async
   const tree = await h.edit();
   walkElements(tree).find(node => node.type === "button" && node.props.children === "提交日报").props.onClick();
   await new Promise(done => setImmediate(done));
-  assert.deepEqual(h.requests.map(request => request.url), ["/api/driver/report-drafts"]);
+  assert.deepEqual(h.requests.map(request => request.url), ["/api/driver/report-vehicle-drafts"]);
   assert.match(renderToStaticMarkup(h.render()), /補齐|补齐/);
   assert.equal(JSON.parse(h.requests[0].options.body).draft.fields[`report-stop-${id}/address`], "Unfinished stop");
 });
@@ -658,7 +1097,7 @@ test("removing a submitted stop remains private until resubmission", async () =>
   await new Promise(done => setImmediate(done));
   const draft = JSON.parse(h.requests[0].options.body).draft;
   assert.equal(draft.fields[`report-deleted-stop/${stop.id}`], "1");
-  assert.deepEqual(h.requests.map(request => request.url), ["/api/driver/report-drafts"]);
+  assert.deepEqual(h.requests.map(request => request.url), ["/api/driver/report-vehicle-drafts"]);
 });
 
 test("storage errors are visible and prevent navigation from discarding edits", async () => {
@@ -672,6 +1111,66 @@ test("storage errors are visible and prevent navigation from discarding edits", 
   assert.equal(walkElements(tree).find(node => node.type?.name === "DriverNavigation").props.canLeave(), false);
   assert.match(renderToStaticMarkup(h.render()), /无法保留本机草稿/);
   assert.notEqual(h.states[0], null);
+});
+
+test("local report drafts on the same date remain independent and account scoped", () => {
+  const storage = memoryStorage();
+  const otherId = id.replace(/1$/, "2");
+  const first = { reportId: null, version: 0, serviceDate: fixture.serviceDate,
+    starting: true, assignment: "", fields: { "report-header/vehicleNumber": "A" }, stopIds: [] };
+  const second = { ...first, fields: { "report-header/vehicleNumber": "B" } };
+  reportDrafts.writeReportDraft(storage, id, first);
+  reportDrafts.writeReportDraft(storage, id, first, id);
+  reportDrafts.writeReportDraft(storage, id, second, otherId);
+  reportDrafts.writeReportDraft(storage, otherId, second, id);
+  const drafts = reportDrafts.readReportDrafts(storage, id);
+  assert.equal(drafts.length, 3);
+  assert.equal(drafts.find(item => item.id === null).draft.fields["report-header/vehicleNumber"], "A");
+  assert.equal(drafts.find(item => item.id === otherId).draft.fields["report-header/vehicleNumber"], "B");
+  reportDrafts.writeReportDraft(storage, id, null, id);
+  assert.equal(reportDrafts.readReportDraft(storage, id, otherId).fields["report-header/vehicleNumber"], "B");
+  assert.equal(reportDrafts.readReportDraft(storage, otherId, id).fields["report-header/vehicleNumber"], "B");
+  assert.equal(reportDrafts.readReportDraft(storage, id).fields["report-header/vehicleNumber"], "A");
+});
+
+test("legacy local draft migration never overwrites an existing draft or loses data on storage failure", () => {
+  const storage = memoryStorage();
+  const old = { reportId: null, version: 0, serviceDate: fixture.serviceDate,
+    starting: true, assignment: "", fields: { "report-checkout/km": "123" }, stopIds: [] };
+  reportDrafts.writeReportDraft(storage, id, old);
+  reportDrafts.writeReportDraft(storage, id, { ...old, fields: { "report-checkout/km": "456" } }, id);
+  assert.throws(() => reportDrafts.migrateLegacyReportDraft(storage, id, id));
+  assert.equal(reportDrafts.readReportDraft(storage, id).fields["report-checkout/km"], "123");
+  assert.equal(reportDrafts.readReportDraft(storage, id, id).fields["report-checkout/km"], "456");
+  const otherId = id.replace(/1$/, "2");
+  const failing = { ...storage, setItem() { throw new Error("storage full"); } };
+  assert.throws(() => reportDrafts.migrateLegacyReportDraft(failing, id, otherId), /storage full/);
+  assert.equal(reportDrafts.readReportDraft(storage, id).fields["report-checkout/km"], "123");
+  reportDrafts.migrateLegacyReportDraft(storage, id, otherId);
+  assert.equal(reportDrafts.readReportDraft(storage, id), null);
+  assert.equal(reportDrafts.readReportDraft(storage, id, otherId).fields["report-checkout/km"], "123");
+});
+
+test("legacy local drafts reconcile only with their exact migrated cloud base", () => {
+  const storage = memoryStorage();
+  const draftId = id.replace(/1$/, "2");
+  const fallbackId = id.replace(/1$/, "3");
+  const legacyBase = { reportId: id, version: 1, serviceDate: fixture.serviceDate,
+    assignment: "", fields: { "report-edit-return/km": "100" }, stopIds: [] };
+  const cloud = { ...legacyBase, version: 2, draftId, legacyBase };
+  const local = { ...legacyBase, starting: false, fields: { "report-edit-return/km": "120" }, cloudBase: legacyBase };
+  reportDrafts.writeReportDraft(storage, id, local);
+  const migrated = reportDrafts.migrateLegacyReportDraftForVehicles(storage, id, [cloud], () => fallbackId);
+  assert.equal(migrated.draftId, draftId);
+  assert.equal(migrated.version, 2);
+  assert.equal(migrated.fields["report-edit-return/km"], "120");
+  assert.equal(migrated.cloudBase.draftId, draftId);
+  reportDrafts.writeReportDraft(storage, id, local);
+  const separate = reportDrafts.migrateLegacyReportDraftForVehicles(storage, id, [cloud], () => fallbackId);
+  assert.equal(separate.draftId, fallbackId);
+  assert.equal(separate.version, 1);
+  assert.equal(separate.cloudBase, null);
+  assert.equal(reportDrafts.readReportDraft(storage, id, draftId).fields["report-edit-return/km"], "120");
 });
 
 test("signing out from other driver sections clears only report draft keys", () => {
@@ -694,16 +1193,21 @@ test("saved reports poll latest plates but never overwrite dirty or saving forms
     }], depot: null };
     const states = [data, id, "", "", false, mode === "saving", 0, Date.now(),
       false, mode === "dirty", fixture.serviceDate, null, "", "", null, [], [], false];
-    let cursor = 0; const effects = []; let tick; let resolve; let signal; let cleared = false;
+    let cursor = 0; const effects = []; let tick; let resolve; let signal; let cleared = false; let historyRequests = 0;
     const Component = load("app/driver/report/report.tsx", {
       react: { ...React, useEffect: effect => effects.push(effect), useRef: value => ({ current: value }),
-        useState: () => { const index = cursor++; return [states[index], value => { states[index] = value; }]; } },
+        useState: initial => { const index = cursor++; if (!(index in states)) states[index] = typeof initial === "function" ? initial() : initial;
+          return [states[index], value => { states[index] = typeof value === "function" ? value(states[index]) : value; }]; } },
       "next/link": { default: ({ children, ...props }) => React.createElement("a", props, children) },
       "@/lib/supabase/browser": {}, "@/lib/driver/orders": {}, "@/lib/driver/reports": reports,
     }, { document: { visibilityState: "visible" }, AbortController,
       setInterval: (callback, delay) => { assert.equal(delay, 10000); tick = callback; return 1; },
       clearInterval: timer => { assert.equal(timer, 1); cleared = true; },
       fetch: async (url, options) => {
+        if (url.startsWith("/api/driver/report-history?month=")) {
+          historyRequests++;
+          return Response.json({ reports: [{ id, serviceDate: fixture.serviceDate, returnedAt: fixture.returnedAt }] });
+        }
         assert.equal(url, "/api/driver/reports"); signal = options.signal;
         return new Promise(done => { resolve = done; });
       } }).default;
@@ -720,37 +1224,51 @@ test("saved reports poll latest plates but never overwrite dirty or saving forms
       header: { ...data.reports[0].header, vehicleNumber: "NEW" } }] }));
     await new Promise(done => setImmediate(done));
     assert.equal(states[0].reports[0].header.vehicleNumber, mode === "clean" ? "NEW" : "BASE");
+    assert.equal(historyRequests, 0);
     cleanup(); assert.equal(signal.aborted, true); assert.equal(cleared, true);
     const html = renderToStaticMarkup(tree);
-    assert.match(html, /日報关联訂単/);
-    const options = html.match(/<select name="assignmentId"[\s\S]*?<\/select>/)?.[0] || "";
-    assert.match(options, /Synthetic order<\/option>/);
-    assert.doesNotMatch(options, /BASE|Synthetic plate/);
+    assert.doesNotMatch(html, /日報关联訂単|name="assignmentId"/);
     assert.doesNotMatch(html, /修改并保存也会更新訂単/);
   }
 });
 
 test("polling keeps the selected historical report outside the recent list", async () => {
   const old = { ...fixture, id: id.replace(/1$/, "2"), departureAddress: "Old depot" };
+  const recent = [fixture, ...Array.from({ length: 30 }, (_, index) => ({
+    ...fixture, id: `${id.slice(0, -12)}${String(index + 100).padStart(12, "0")}`,
+  }))];
   const states = [{ reports: [fixture, old], depot: null }, old.id, "", "", false, false, 0, Date.now(),
     false, false, fixture.serviceDate, null, "", "", null, [], [], false];
   const effects = [];
-  let cursor = 0, tick;
+  let cursor = 0, tick, historyRequests = 0, detailRequests = 0;
   const Component = load("app/driver/report/report.tsx", {
     react: { ...React, useEffect: effect => effects.push(effect), useRef: value => ({ current: value }),
-      useState: () => { const index = cursor++; return [states[index], value => { states[index] = value; }]; } },
+      useState: initial => { const index = cursor++; if (!(index in states)) states[index] = typeof initial === "function" ? initial() : initial;
+        return [states[index], value => { states[index] = typeof value === "function" ? value(states[index]) : value; }]; } },
     "next/link": { default: ({ children, ...props }) => React.createElement("a", props, children) },
     "@/lib/supabase/browser": {}, "@/lib/driver/orders": {}, "@/lib/driver/reports": reports,
   }, { document: { visibilityState: "visible" }, AbortController,
     setInterval: callback => { tick = callback; return 1; }, clearInterval() {},
-    fetch: async url => Response.json(url.startsWith("/api/driver/report-history?")
-      ? { report: { ...old, version: 2 } } : { reports: [fixture], depot: null }),
+    fetch: async url => {
+      if (url.startsWith("/api/driver/report-history?month=")) {
+        historyRequests++;
+        return Response.json({ reports: [fixture, old].map(({ id: reportId, serviceDate, returnedAt }) =>
+          ({ id: reportId, serviceDate, returnedAt })) });
+      }
+      if (url.startsWith("/api/driver/report-history?reportId=")) {
+        detailRequests++;
+        return Response.json({ report: { ...old, version: 2 } });
+      }
+      return Response.json({ reports: recent, depot: null });
+    },
   }).default;
   Component();
   const cleanup = effects[1]();
   tick();
   await new Promise(done => setImmediate(done));
   assert.equal(states[0].reports.find(item => item.id === old.id).version, 2);
+  assert.equal(historyRequests, 1);
+  assert.equal(detailRequests, 1);
   cleanup();
 });
 
@@ -766,7 +1284,8 @@ test("new report shortcut stays visible while report data is loading", () => {
   let cursor = 0;
   const Component = load("app/driver/report/report.tsx", {
     react: { ...React, useEffect() {}, useRef: value => ({ current: value }),
-      useState: () => [states[cursor++], () => {}] },
+      useState: initial => { const index = cursor++; return [index in states ? states[index] :
+        typeof initial === "function" ? initial() : initial, () => {}]; } },
     "next/link": { default: ({ children, ...props }) => React.createElement("a", props, children) },
     "@/lib/supabase/browser": {}, "@/lib/driver/orders": {}, "@/lib/driver/reports": reports,
   }).default;
@@ -799,7 +1318,7 @@ test(`parallel report loading preserves drafts when ${first} finishes first${dif
       useEffect: effect => effects.push(effect),
     },
     "next/link": { default: ({ children, ...props }) => React.createElement("a", props, children) },
-    "@/lib/driver/orders": {}, "@/lib/driver/reports": reports,
+    "@/lib/driver/orders": { createDriverRequestId: () => id }, "@/lib/driver/reports": reports,
     "@/lib/supabase/browser": { createClient: () => ({ auth: {
       getUser: async () => ({ data: { user: { id } }, error: null }),
       onAuthStateChange: () => ({ data: { subscription: { unsubscribe() {} } } }),
@@ -808,8 +1327,9 @@ test(`parallel report loading preserves drafts when ${first} finishes first${dif
     document: { visibilityState: "visible", addEventListener() {}, removeEventListener() {} },
     window: { addEventListener() {}, removeEventListener() {} },
     sessionStorage: storage, AbortController, setInterval: () => 1, clearInterval() {},
-    fetch: (url, options) => url.includes("report-history")
-      ? Promise.resolve(Response.json({ reports: [] }))
+    fetch: (url, options) => url === "/api/driver/report-vehicle-drafts"
+      ? Promise.resolve(Response.json({ drafts: [] }))
+      : url.includes("report-history") ? Promise.resolve(Response.json({ reports: [] }))
       : new Promise(resolve => requests.set(url.includes("report-defaults") ? "defaults" : "reports",
         { resolve, signal: options.signal })),
   }).default;
@@ -861,7 +1381,7 @@ test("cancelled report loading does not restore a draft after history lookup fin
         return [states[index], value => { states[index] = value; }];
       } },
     "next/link": { default: ({ children, ...props }) => React.createElement("a", props, children) },
-    "@/lib/driver/orders": {}, "@/lib/driver/reports": reports,
+    "@/lib/driver/orders": { createDriverRequestId: () => id }, "@/lib/driver/reports": reports,
     "@/lib/supabase/browser": { createClient: () => ({ auth: {
       getUser: async () => ({ data: { user: { id } }, error: null }),
       onAuthStateChange: () => ({ data: { subscription: { unsubscribe() {} } } }),
@@ -872,7 +1392,8 @@ test("cancelled report loading does not restore a draft after history lookup fin
     sessionStorage: storage, AbortController, setInterval: () => 1, clearInterval() {},
     fetch: url => url.includes("report-history")
       ? new Promise(resolve => { resolveHistory = resolve; })
-      : Promise.resolve(Response.json({ reports: [], depot: null })),
+      : Promise.resolve(Response.json(url === "/api/driver/report-vehicle-drafts"
+        ? { drafts: [] } : { reports: [], depot: null })),
   }).default;
   Component();
   const stop = effects[0]();
@@ -917,16 +1438,17 @@ test("report defaults API validates date and identity and exposes only minimal n
   assert.equal((await defaultsHandler({ error: { code: "XX000" } }).GET(new Request("https://driver.example?date=2026-10-27"))).status, 503);
 });
 
-test("incomplete new report stays editable before order selection and uses garage labels", () => {
+test("incomplete new report stays editable before vehicle selection and uses garage labels", () => {
   const states = [{ reports: [], depot: { name: "Wrong depot", address: "Wrong address" } },
-    null, "", "", false, false, 0, Date.now(), false, false, fixture.serviceDate, defaultsFixture, "", "", null, [], [], false];
+    null, "", "", false, false, 0, Date.now(), false, false, fixture.serviceDate, defaultsFixture, "", "", null, [], [], false,
+    [], [], "", { serviceDate: fixture.serviceDate, vehicles: [{ id, name: "Test", plate: "Linked plate" }], hasOrders: true }, "", ""];
   const runtime = require("react/jsx-runtime");
   let cursor; let refCursor; let select; let checkoutProps;
   const header = { reportValidity: () => true, fields: { serviceDate: fixture.serviceDate,
     vehicleNumber: "Manual plate", driverName: "Manual name", passengerCount: "" } };
   function capture(create) {
     return (type, props, ...rest) => {
-      if (props?.["aria-label"] === "关联当天訂単") select = props;
+      if (props?.["aria-label"] === "車両番号") select = props;
       if (typeof type === "function" && type.name === "LocationRows") checkoutProps = props;
       return create(type, props, ...rest);
     };
@@ -946,31 +1468,24 @@ test("incomplete new report stays editable before order selection and uses garag
   function render() { cursor = 0; refCursor = 0; return renderToStaticMarkup(React.createElement(Component)); }
   let html = render();
   assert.equal(checkoutProps.disabled, false);
-  assert.match(html, /請選択当天訂単/);
+  assert.match(html, /请选择车辆/);
   const headerMarkup = html.match(/<form[^>]*aria-label="日報基本信息"[^>]*>([\s\S]*?)<\/form>/)[1];
   assert.deepEqual([...headerMarkup.matchAll(/aria-label="([^"]+)"/g)].map(match => match[1]),
-    ["日期", "客数", "关联当天訂単", "車両番号", "運転手", "出勤点呼時間", "退勤点呼時間"]);
+    ["日期", "客数", "車両番号", "運転手", "出勤点呼時間", "退勤点呼時間"]);
   assert.doesNotMatch(headerMarkup, /driver-card/);
   select.onChange({ target: { value: id } });
   html = render();
   assert.equal(checkoutProps.disabled, false);
-  const orderOptions = html.match(/<select aria-label="关联当天訂単"[\s\S]*?<\/select>/)?.[0] || "";
-  assert.match(orderOptions, /Linked order name/);
-  assert.doesNotMatch(orderOptions, /09:00|Airport|Hotel|Linked plate/);
-  assert.match(html, /value="Linked plate"/);
+  assert.doesNotMatch(html, /关联当天訂単|Linked order name/);
+  assert.match(html, /Linked plate/);
   assert.match(html, /value="Linked driver"/);
   assert.match(html, /aria-label="開始地点地址"[^>]*value="車庫"/);
   assert.doesNotMatch(html, /Wrong address|Wrong depot/);
-  select.onChange({ target: { value: defaultsFixture.orders[1].assignmentId } });
-  html = render();
-  assert.match(html, /value="Second plate"/);
-  assert.match(html, /aria-label="開始地点地址"[^>]*value="車庫"/);
-  assert.match(html, /未找到車庫地址，已暂填「車庫」/);
   assert.doesNotMatch(html, /value="Owner garage"/);
   states[0] = { reports: [{ ...fixture, header: { vehicleNumber: "Saved plate", driverName: "Saved name", passengerCount: null } }], depot: null };
   states[1] = fixture.id;
   html = render();
-  assert.match(html, /value="Saved plate"/);
+  assert.match(html, /保留历史车牌：Saved plate/);
   assert.match(html, /value="Saved name"/);
   assert.doesNotMatch(html, /aria-label="关联当天訂単"/);
 });
@@ -1005,14 +1520,15 @@ test("report order selectors display only names after database projections are m
   assert.deepEqual(options, [{ assignmentId: id, label: "Order Name", vehicleNumber: "Plate" }]);
 });
 
-test("defaults loader ignores late dates, auto-selects a single order and surfaces failures", async () => {
+test("defaults loader ignores late dates, does not select an order and surfaces failures", async () => {
   for (const mode of ["cancelled", "single", "wrong-date", "failed"]) {
     const states = [{ reports: [], depot: null }, null, "", "", false, false, 0, Date.now(),
       false, false, fixture.serviceDate, null, "", "", null, [], [], false];
     let cursor = 0; const effects = []; let resolve; let signal;
     const Component = load("app/driver/report/report.tsx", {
       react: { ...React, useEffect: effect => effects.push(effect), useRef: v => ({ current: v }),
-        useState: () => { const i = cursor++; return [states[i], v => { states[i] = typeof v === "function" ? v(states[i]) : v; }]; } },
+        useState: initial => { const i = cursor++; if (!(i in states)) states[i] = typeof initial === "function" ? initial() : initial;
+          return [states[i], v => { states[i] = typeof v === "function" ? v(states[i]) : v; }]; } },
       "next/link": { default: ({ children, ...props }) => React.createElement("a", props, children) },
       "@/lib/supabase/browser": {}, "@/lib/driver/orders": {}, "@/lib/driver/reports": reports,
     }, {
@@ -1031,7 +1547,7 @@ test("defaults loader ignores late dates, auto-selects a single order and surfac
     await new Promise(done => setImmediate(done));
     if (mode === "single") {
       assert.equal(states[11].driverName, "Linked driver");
-      assert.equal(states[12], id);
+      assert.equal(states[12], "");
     } else {
       assert.equal(states[11], null);
       assert.equal(states[12], "");
@@ -1526,7 +2042,8 @@ test("mobile report renders departure, stops, rest controls and completed totals
       returnedAt: closed ? fixture.returnedAt : null,
       returnAddress: closed ? fixture.returnAddress : null, returnKm: closed ? fixture.returnKm : null };
     const values = [{ reports: [r], depot: null }, r.id, "", "", false, false, 0, Date.parse(fixture.returnedAt),
-      false, false, fixture.serviceDate, null, "", "", null, [], [], false];
+      false, false, fixture.serviceDate, null, "", "", null, [], [], false,
+      [], [], "", { serviceDate: fixture.serviceDate, vehicles: [], hasOrders: true }, "", ""];
     const runtime = require("react/jsx-runtime");
     const checkKeys = create => (type, props, ...rest) => {
       const children = [props?.children].flat(Infinity).filter(React.isValidElement);
@@ -1535,7 +2052,9 @@ test("mobile report renders departure, stops, rest controls and completed totals
       return create(type, props, ...rest);
     };
     const Component = load("app/driver/report/report.tsx", {
-      react: { ...React, useEffect() {}, useRef: v => ({ current: v }), useState: () => [values[cursor++], () => {}] },
+      react: { ...React, useEffect() {}, useRef: v => ({ current: v }), useState: initial => {
+        const index = cursor++; return [index in values ? values[index] : typeof initial === "function" ? initial() : initial, () => {}];
+      } },
       "react/jsx-runtime": { ...runtime, jsx: checkKeys(runtime.jsx), jsxs: checkKeys(runtime.jsxs) },
       "next/link": { default: ({ children, ...props }) => React.createElement("a", props, children) },
       "@/lib/supabase/browser": {}, "@/lib/driver/orders": {}, "@/lib/driver/reports": reports,
@@ -1657,7 +2176,9 @@ test("first and subsequent checkout use a fresh spreadsheet without mixing histo
     { serviceDate: fixture.serviceDate, driverName: "Linked driver", orders: [{ assignmentId: id, time: "09:00",
       pickup: "Airport", destination: "Hotel", vehicleNumber: "Linked plate", depot: { name: "Vehicle owner", address: "Owner garage" } }] }, id, "", null, [], [], false];
   const Component = load("app/driver/report/report.tsx", {
-    react: { ...React, useEffect() {}, useRef: v => ({ current: v }), useState: () => [values[cursor++], () => {}] },
+    react: { ...React, useEffect() {}, useRef: v => ({ current: v }), useState: initial => {
+      const index = cursor++; return [index in values ? values[index] : typeof initial === "function" ? initial() : initial, () => {}];
+    } },
     "next/link": { default: ({ children, ...props }) => React.createElement("a", props, children) },
     "@/lib/supabase/browser": {}, "@/lib/driver/orders": {}, "@/lib/driver/reports": reports,
   }).default;
@@ -1668,7 +2189,8 @@ test("first and subsequent checkout use a fresh spreadsheet without mixing histo
   assert.doesNotMatch(html, /Vehicle owner|Owner garage/);
   assert.match(html, /aria-label="開始地点地址"[^>]*value="車庫"/);
   assert.ok(html.includes('value="Linked driver"'));
-  assert.ok(html.includes('value="Linked plate"'));
+  assert.match(html, /请选择车辆/);
+  assert.doesNotMatch(html, /Linked plate/);
   assert.doesNotMatch(html, /Synthetic office|Synthetic default|type="checkbox"/);
   assert.match(html, /class="driver-report-actions" role="group" aria-label="日報保存和提交"[\s\S]*>保存草稿<\/button>[\s\S]*>提交日报<\/button>/);
   assert.doesNotMatch(html, /强制保存|name="force"/);
@@ -1699,7 +2221,9 @@ test("append stop stays inside the table and each open stop has its own delete c
     const values = [{ reports: [{ ...fixture, returnedAt: null, stops }], depot: null },
       fixture.id, "", "", false, false, 0, Date.now(), false, false, fixture.serviceDate, null, "", "", null, [], [], false];
     const Component = load("app/driver/report/report.tsx", {
-      react: { ...React, useEffect() {}, useRef: v => ({ current: v }), useState: () => [values[cursor++], () => {}] },
+      react: { ...React, useEffect() {}, useRef: v => ({ current: v }), useState: initial => {
+        const index = cursor++; return [index in values ? values[index] : typeof initial === "function" ? initial() : initial, () => {}];
+      } },
       "next/link": { default: ({ children, ...props }) => React.createElement("a", props, children) },
       "@/lib/supabase/browser": {}, "@/lib/driver/orders": {}, "@/lib/driver/reports": reports,
     }).default;
@@ -1739,7 +2263,9 @@ test("filled stop can be deleted after explicit confirmation", async () => {
     fixture.id, "", "", false, false, 0, Date.now(), false, false, fixture.serviceDate, null, "", "", null, [], [], false];
   let cursor = 0;
   const Component = load("app/driver/report/report.tsx", {
-    react: { ...React, useEffect() {}, useRef: value => ({ current: value }), useState: () => [values[cursor++], () => {}] },
+    react: { ...React, useEffect() {}, useRef: value => ({ current: value }), useState: initial => {
+      const index = cursor++; return [index in values ? values[index] : typeof initial === "function" ? initial() : initial, () => {}];
+    } },
     "react/jsx-runtime": { ...runtime, jsx: captures(runtime.jsx), jsxs: captures(runtime.jsxs) },
     "next/link": { default: ({ children, ...props }) => React.createElement("a", props, children) },
     "@/lib/supabase/browser": {}, "@/lib/driver/orders": {}, "@/lib/driver/reports": reports,
@@ -1777,7 +2303,8 @@ test("compact stop form uses shared save and preserves seconds and distinct odom
   }
   const Component = load("app/driver/report/report.tsx", {
     react: { ...React, useEffect() {}, useRef: v => ({ current: v }),
-      useState: () => cursor < values.length ? [values[cursor++], () => {}] : ["", v => errors.push(v)] },
+      useState: initial => { const index = cursor++; return index < values.length ? [values[index], () => {}] :
+        [typeof initial === "function" ? initial() : initial, v => errors.push(v)]; } },
     "react/jsx-runtime": { ...runtime, jsx: capture(runtime.jsx), jsxs: capture(runtime.jsxs) },
     "next/link": { default: ({ children, ...props }) => React.createElement("a", props, children) },
     "@/lib/supabase/browser": {}, "@/lib/driver/orders": {}, "@/lib/driver/reports": reports,
@@ -1855,7 +2382,8 @@ test("append button immediately saves an empty row without a second confirmation
   };
   const Component = load("app/driver/report/report.tsx", {
     react: { ...React, useEffect() {}, useRef: v => ({ current: v }),
-      useState: () => [values[cursor++], () => {}] },
+      useState: initial => { const index = cursor++; return [index in values ? values[index] :
+        typeof initial === "function" ? initial() : initial, () => {}]; } },
     "react/jsx-runtime": { ...runtime, jsx: capture(runtime.jsx), jsxs: capture(runtime.jsxs) },
     "next/link": { default: ({ children, ...props }) => React.createElement("a", props, children) },
     "@/lib/supabase/browser": {}, "@/lib/driver/orders": {}, "@/lib/driver/reports": reports,

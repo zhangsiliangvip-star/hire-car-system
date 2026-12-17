@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { reportCloudDraftSchema } from "@/lib/driver/report-draft";
+import { reportCloudDraftSchema, reportVehicleCloudDraftSchema } from "@/lib/driver/report-draft";
 
 const address = z.string().trim().min(1).max(300);
 const odometer = z.number().min(0).max(9999999).multipleOf(0.1);
@@ -46,8 +46,14 @@ export const reportSubmitSchema = z.object({
   value.draft.reportId === value.reportId && value.draft.version === value.expectedVersion &&
   value.draft.serviceDate === value.payload.header.serviceDate &&
   (value.reportId === null ? value.expectedVersion === 0 : value.expectedVersion > 0));
+export const reportVehicleSubmitSchema = reportSubmitSchema.safeExtend({
+  draft: reportVehicleCloudDraftSchema,
+  vehicleId: z.uuid().nullable(),
+  confirmNoOrders: z.boolean(),
+}).refine(value => value.reportId !== null || value.vehicleId !== null);
 export const reportSchema = z.object({
   id: z.uuid(), serviceDate: z.iso.date(), version: z.number().int().positive(),
+  vehicleId: z.uuid().nullable().optional(),
   header: z.object(headerFields).strict().optional(),
   orderOptions: z.array(z.object({
     assignmentId: z.uuid(), label: z.string(), vehicleNumber: z.string().max(100),
@@ -96,6 +102,13 @@ export const reportDefaultsSchema = z.object({
     vehicleNumber: z.string().max(100),
     depot: z.object({ name: z.string(), address }).strict().nullable(),
   }).strict()).max(200),
+}).strict();
+export const reportVehicleOptionsSchema = z.object({
+  serviceDate: z.iso.date(),
+  vehicles: z.array(z.object({
+    id: z.uuid(), name: z.string(), plate: z.string(),
+  }).strict()),
+  hasOrders: z.boolean(),
 }).strict();
 export const reportDataSchema = z.object({
   vehicleLinking: z.boolean().optional(),
