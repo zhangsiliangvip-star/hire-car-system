@@ -2,7 +2,8 @@ begin;
 set local lock_timeout='3s';
 set local statement_timeout='30s';
 
-lock table public.driver_daily_reports,public.driver_report_drafts in access exclusive mode;
+lock table public.driver_report_drafts in access exclusive mode;
+lock table public.driver_daily_reports in access exclusive mode;
 
 create table public.driver_report_vehicle_migration_backup (
  report_id uuid primary key,
