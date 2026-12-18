@@ -154,6 +154,8 @@ Driver licence expiry uses the same Japan-time, one-calendar-month yellow warnin
 
 Opening the driver daily report defaults to a new report when there is no unfinished report or valid draft; completed reports remain available under history. Incomplete header, roll-call, departure, stop and return inputs can be saved as an account-scoped cloud draft and resumed on another device. Browser-tab session storage remains a fast local recovery layer. Both restore paths retain partial clocks and empty fields without submitting a report; linked drafts are checked against the report version and are cleared after return-to-garage. Explicitly discarding edits removes the cloud draft; storage, synchronization and version conflicts are reported rather than silently losing edits.
 
+The mobile report editor gives the date and vehicle their own rows, and uses an in-page vehicle picker with optional search. The current report or draft is explicitly marked; drafts can be deleted with confirmation from both local and cloud storage. Deleting a draft linked to a submitted report removes only its unsubmitted edits, never the submitted report. Returning to the page preserves the chosen date, report and draft rather than resetting to today.
+
 Apply [`20261215000000_driver_report_cloud_drafts.sql`](./supabase/migrations/20261215000000_driver_report_cloud_drafts.sql) to the target Supabase database before deploying this report editor. The migration adds driver-scoped draft storage and read/save/delete RPCs; deploying the application alone does not apply the migration.
 
 For faster report opening, today's order defaults load concurrently with the report list. A restored draft on another date still loads that date's defaults, and outdated requests are discarded.
