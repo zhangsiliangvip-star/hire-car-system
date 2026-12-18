@@ -101,8 +101,7 @@ export function OperationReportEditor({ row, onClose, onSaved }: {
       });
       const returnedAt = stopTime(clock("returnedAt"), previousAt, dated.returnedAt);
       const report = reportSchema.parse({ ...dated,
-        header: { ...(r.orderOptions ? { assignmentId: text("assignmentId") || null } : {}),
-          vehicleNumber: header.vehicleNumber, driverName: header.driverName, passengerCount: header.passengerCount,
+        header: { vehicleNumber: header.vehicleNumber, driverName: header.driverName, passengerCount: header.passengerCount,
           dutyStartDate: header.dutyStartDate, dutyEndDate: header.dutyEndDate,
           dutyStartTime: header.dutyStartTime, dutyEndTime: header.dutyEndTime },
         departedAt, departureAddress: text("departureAddress"), departureKm: number("departureKm"),
@@ -112,9 +111,7 @@ export function OperationReportEditor({ row, onClose, onSaved }: {
       });
       const timeError = reportTimeOrderError(report);
       if (timeError) throw new Error(timeError);
-      const draft = { action: "edit" as const, report: { ...report,
-        header: { ...report.header, ...(r.orderOptions ? { vehicleBaseline: text("vehicleBaseline") } : {}) } },
-        reason: "电脑端编辑乘务日报" };
+      const draft = { action: "edit" as const, report, reason: "电脑端编辑乘务日报" };
       const key = JSON.stringify(draft);
       if (pending.current?.key !== key) pending.current = { key, id: createDriverRequestId() };
       const command = operationCommandSchema.parse({ ...draft, requestId: pending.current.id });
@@ -154,37 +151,7 @@ export function OperationReportEditor({ row, onClose, onSaved }: {
     <div className={styles.content}>
     <h2 id="operation-editor-title" className={styles.title}>乘務日報 · {row.driverName}</h2>
     <p className={styles.intro}>全部时间为日本时间。修改不改变司机归属；归库后需填写完整的经由地信息。</p>
-    <form onSubmit={save} onInput={markDirty} className={styles.form} onChange={event => {
-      if (event.target instanceof HTMLInputElement && event.target.name === "serviceDate") {
-        const link = event.currentTarget.elements.namedItem("assignmentId");
-        if (link instanceof HTMLSelectElement) link.value = "";
-      }
-    }}>
-      {r.orderOptions && <label className={styles.association}>关联当天订单
-        <select name="assignmentId" aria-label="日報关联訂単" disabled={busy}
-          defaultValue={r.header?.assignmentId ?? ""} onChange={event => {
-            const option = r.orderOptions?.find(item => item.assignmentId === event.target.value);
-            const form = event.currentTarget.form;
-            const plate = form?.elements.namedItem("vehicleNumber");
-            const baseline = form?.elements.namedItem("vehicleBaseline");
-            if (option && plate instanceof HTMLInputElement && baseline instanceof HTMLInputElement) {
-              plate.value = option.vehicleNumber; baseline.value = option.vehicleNumber;
-            }
-            markDirty();
-          }}>
-          <option value="">未关联（保留原車牌，請人工确认）</option>
-          {r.header?.assignmentId && !r.orderOptions?.some(item => item.assignmentId === r.header?.assignmentId) &&
-            <option value={r.header.assignmentId}>原关联訂単（歴史派单）</option>}
-          {r.orderOptions?.map(item => <option key={item.assignmentId} value={item.assignmentId}>
-            {item.label} · {item.vehicleNumber || "未填写"}
-          </option>)}
-        </select>
-        <input type="hidden" name="vehicleBaseline" defaultValue={r.header?.vehicleNumber ?? ""} />
-        <span className={styles.associationNote}>{r.header?.assignmentId
-          ? "关联車牌跟随訂単最新選択；在此修改并保存，也会同步该日訂単及其他页面。"
-          : "尚未确认訂単关联，原車牌保持不变；選択并保存后开启同步。"}</span>
-        <span className={styles.associationNote}>修改日報日期会清除关联；先保存日期，再重新選択该日订单。</span>
-      </label>}
+    <form onSubmit={save} onInput={markDirty} className={styles.form}>
       <section className={styles.header} aria-label="基本信息与点呼">
         <h3 className={styles.sectionTitle}>基本信息与点呼</h3>
         <div className={styles.headerGrid}>
@@ -432,8 +399,8 @@ function OperationMonth({ region, printMonth, selectedDate, setPrintMonth, setSe
             duty(r, "End"), hours === null ? "点呼未完整" : durationLabel(hours)];
           return <tr key={r.id}>{cells.map((value, i) => <td key={i} data-label={operationReportColumns[i]}
             className="whitespace-pre-wrap break-words border-b text-center">{value}
-            {i === 1 && r.orderOptions && !r.header?.assignmentId &&
-              <span className="block text-xs text-amber-800">未关联訂単 · 請人工确认</span>}
+            {i === 1 && !r.vehicleId &&
+              <span className="block text-xs text-amber-800">车辆待核对</span>}
           </td>)}
             <td data-label="操作" className="border-b text-center"><div className="list-action-buttons list-action-buttons--three">
               <div className="driver-action-slot"><button className="table-action-button table-action-button--edit driver-action-button" disabled={busy} onClick={() => setEditing(row)}>编辑</button></div>

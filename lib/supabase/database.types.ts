@@ -329,6 +329,30 @@ export type Database = {
         Args: Record<string, never>;
         Returns: Json;
       };
+      driver_report_vehicles: {
+        Args: Record<string, never>;
+        Returns: Json;
+      };
+      driver_report_vehicle_drafts: {
+        Args: Record<string, never>;
+        Returns: Json;
+      };
+      driver_report_vehicle_draft_save: {
+        Args: { target_draft: string; target_service_date: string; target_report: string | null;
+          target_version: number; target_assignment: string; target_fields: Json; target_stop_ids: Json;
+          expected_draft: Json };
+        Returns: Json;
+      };
+      driver_report_vehicle_draft_delete: {
+        Args: { target_draft: string; expected_draft: Json };
+        Returns: undefined;
+      };
+      driver_report_vehicle_submit: {
+        Args: { target_report: string | null; expected_version: number; target_request: string;
+          target_draft: string; target_vehicle: string | null; confirm_no_orders: boolean;
+          expected_draft: Json; payload: Json };
+        Returns: Json;
+      };
       driver_report_drafts: {
         Args: Record<string, never>;
         Returns: Json;

@@ -52,8 +52,10 @@ export async function POST(request: Request) {
         return jsonResponse({ error: reportTimeErrors[error.code] }, { status: 422 });
       const status = error.code === "42501" ? 403 : error.code === "P0002" ? 404 :
         ["40001", "23505"].includes(error.code) ? 409 :
-        ["22023", "22007", "22008", "22P02", "23514"].includes(error.code) ? 422 : 503;
-      return jsonResponse({ error: status === 409 ? "日報已被運転士或后台修改，請关闭后刷新核对。" :
+        ["PVS04", "22023", "22007", "22008", "22P02", "23514"].includes(error.code) ? 422 : 503;
+      return jsonResponse({ error: error.code === "23505" ? "该司机在所选日期已有该车辆的日报，请核对后重试。" :
+        error.code === "PVS04" ? "修改车牌时，请填写本地区运营中且唯一的车辆车牌。" :
+        status === 409 ? "日報已被運転士或后台修改，請关闭后刷新核对。" :
         status === 404 ? "日報已不存在，請刷新列表。" :
         status === 422 ? "保存失败：請检查時間先后、公里数倒退及未完成的经由地／休息；允许提前填写，但顺序必须正确。" :
         "日報操作未获确认，請刷新核对后重试。" }, { status });
