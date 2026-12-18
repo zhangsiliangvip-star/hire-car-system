@@ -251,6 +251,8 @@ export default function DriverReport({ initialReportId, initialDate, returnMonth
   const [vehicleOptions, setVehicleOptions] = useState<z.infer<typeof reportVehicleOptionsSchema> | null>(null);
   const [vehicleOptionsError, setVehicleOptionsError] = useState("");
   const [selectedVehicle, setSelectedVehicle] = useState("");
+  const [vehiclePickerOpen, setVehiclePickerOpen] = useState(false);
+  const [vehicleSearch, setVehicleSearch] = useState("");
   const table = useRef<HTMLTableElement>(null);
   const headerForm = useRef<HTMLFormElement>(null);
   const lock = useRef(false);
@@ -263,7 +265,18 @@ export default function DriverReport({ initialReportId, initialDate, returnMonth
   const defaultsDraft = useRef<{ serviceDate: string; assignment: string } | null>(null);
   const hasLoaded = useRef(false);
   const dateSelection = useRef(0);
+  const selection = useRef<{ date: string; reportId: string | null; draftId: string } | null>(null);
+  const resume = useRef<typeof selection.current>(null);
+  const selectedVehicleRef = useRef("");
+  const vehicleInput = useRef<HTMLInputElement>(null);
+  const vehicleTrigger = useRef<HTMLButtonElement>(null);
   function setDirty(value: boolean) { dirtyRef.current = value; setDirtyState(value); }
+  function chooseVehicle(value: string) {
+    selectedVehicleRef.current = value;
+    if (vehicleInput.current) vehicleInput.current.value = value;
+    setSelectedVehicle(value);
+  }
+  function closeVehiclePicker() { setVehiclePickerOpen(false); setVehicleSearch(""); }
   useEffect(() => {
     const controller = new AbortController();
     let active = true;
@@ -297,7 +310,7 @@ export default function DriverReport({ initialReportId, initialDate, returnMonth
           draftOwner.current = identity.data.user.id;
           migrateLegacyReportDraftForVehicles(sessionStorage, draftOwner.current, clouds, createDriverRequestId);
           const locals = readReportDrafts(sessionStorage, draftOwner.current);
-          const selectedDate = target?.serviceDate ?? explicitDate ??
+          const selectedDate = target?.serviceDate ?? explicitDate ?? resume.current?.date ??
             [...result.reports.map(item => item.serviceDate), ...clouds.map(item => item.serviceDate),
               ...locals.map(item => item.draft.serviceDate)].sort((a, b) => b.localeCompare(a))[0] ??
             reportTime(new Date().toISOString()).slice(0, 10);
@@ -305,14 +318,18 @@ export default function DriverReport({ initialReportId, initialDate, returnMonth
           for (const item of datedReports) if (!result.reports.some(report => report.id === item.id)) result.reports.push(item);
           if (target && !result.reports.some(report => report.id === target.id)) result.reports.push(target);
           if (!active || controller.signal.aborted || document.visibilityState !== "visible") return;
+          const resumeDraft = resume.current?.draftId;
+          const resumeReport = resume.current?.reportId;
           let local = locals.find(item => item.id && (target ? item.draft.reportId === target.id :
-            item.draft.serviceDate === selectedDate));
+            resumeDraft ? item.id === resumeDraft : item.draft.serviceDate === selectedDate));
           let cloudDraft = local ? clouds.find(item => item.draftId === local?.id) :
-            clouds.find(item => target ? item.reportId === target.id : item.serviceDate === selectedDate);
+            clouds.find(item => target ? item.reportId === target.id : resumeDraft ? item.draftId === resumeDraft :
+              !resumeReport && item.serviceDate === selectedDate);
           let restored: ReportDraft | null = local?.draft ?? (cloudDraft ? localFromCloud(cloudDraft) : null);
-          let selectedReport = target ?? (restored?.reportId
+          let selectedReport = target ?? (resumeReport ? datedReports.find(item => item.id === resumeReport) ?? null : null) ??
+            (restored?.reportId
             ? datedReports.find(item => item.id === restored?.reportId) ?? null
-            : !restored && datedReports.length === 1 ? datedReports[0] : null);
+            : !restored && !resume.current && datedReports.length === 1 ? datedReports[0] : null);
           if (restored?.reportId && (!selectedReport || selectedReport.version !== restored.version)) {
             setError("本机或线上草稿对应的日报已变化，草稿未删除，请联系管理员核对。");
             local = undefined; cloudDraft = undefined; restored = null;
@@ -322,10 +339,10 @@ export default function DriverReport({ initialReportId, initialDate, returnMonth
           if (restored && cloudBase.current !== undefined) restored = { ...restored, cloudBase: cloudBase.current };
           if (cloudBase.current === undefined)
             setError("本机草稿与线上草稿不一致，已暂停线上保存；请保留本机内容并联系管理员。");
-          const selectedDraftId = local?.id ?? cloudDraft?.draftId ?? createDriverRequestId();
+          const selectedDraftId = local?.id ?? cloudDraft?.draftId ?? (resumeDraft && !resumeReport ? resumeDraft : createDriverRequestId());
           setCurrentDraftId(selectedDraftId);
           setVehicleDrafts(clouds); setLocalDrafts(locals);
-          setSelectedVehicle(restored?.fields["report-header/vehicleId"] ?? selectedReport?.vehicleId ?? "");
+          chooseVehicle(restored?.fields["report-header/vehicleId"] ?? selectedReport?.vehicleId ?? "");
           setDraft(restored);
           setDraftStopIds(restored?.stopIds ?? []);
           setRemovedStopIds(Object.keys(restored?.fields ?? {}).filter(key => key.startsWith("report-deleted-stop/"))
@@ -338,6 +355,7 @@ export default function DriverReport({ initialReportId, initialDate, returnMonth
           setNotice(restored ? local ? "已恢复本机草稿，可继续填写或提交。"
             : "已恢复线上未完成日报，可在其他设备继续填写。" : "");
           setData(result); setDirty(Boolean(restored)); setBusy(false); hasLoaded.current = true;
+          resume.current = null;
         }
       } catch (cause) {
         if (controller.signal.aborted) return;
@@ -347,14 +365,9 @@ export default function DriverReport({ initialReportId, initialDate, returnMonth
     }
     function revalidate() {
       if (!persistRef.current()) return;
-      if (!dirtyRef.current) {
-        setSelected(null);
-        setStarting(false);
-        setNewDate(reportTime(new Date().toISOString()).slice(0, 10));
-        setDraft(null); setDraftStopIds([]);
-        defaultsDraft.current = null;
-      }
-      setData(null); setDefaults(null); setAssignment(""); setDefaultsError(""); setBusy(true); setError(""); setRevision(v => v + 1);
+      resume.current = selection.current;
+      closeVehiclePicker();
+      setDefaults(null); setDefaultsError(""); setError(""); setRevision(v => v + 1);
     }
     function visibility() {
       if (document.visibilityState === "hidden") { persistRef.current(); controller.abort(); }
@@ -415,6 +428,7 @@ export default function DriverReport({ initialReportId, initialDate, returnMonth
   }
   function captureDraft(): ReportDraft {
     const fields = captureReportFields(headerForm.current, table.current);
+    fields["report-header/vehicleId"] = selectedVehicleRef.current || fields["report-header/vehicleId"] || "";
     if ("report-header/serviceDate" in fields) fields["report-header/serviceDate"] = serviceDate;
     for (const id of removedStopIds) fields[`report-deleted-stop/${id}`] = "1";
     return {
@@ -482,7 +496,7 @@ export default function DriverReport({ initialReportId, initialDate, returnMonth
     setSelected(null); setStarting(true); setNewDate(date);
     setCurrentDraftId(createDriverRequestId()); cloudBase.current = null;
     setDraft(null); setDraftStopIds([]); setRemovedStopIds([]);
-    setAssignment(""); setSelectedVehicle(""); defaultsDraft.current = null; setDirty(false);
+    setAssignment(""); chooseVehicle(""); closeVehiclePicker(); defaultsDraft.current = null; setDirty(false);
     setError(""); setNotice("");
   }
   async function selectReportDate(date: string) {
@@ -503,7 +517,7 @@ export default function DriverReport({ initialReportId, initialDate, returnMonth
       if (selectedReports.length === 1 && !vehicleDrafts.some(item => item.serviceDate === date) &&
         !localDrafts.some(item => item.draft.serviceDate === date)) {
         setSelected(selectedReports[0].id);
-        setSelectedVehicle(selectedReports[0].vehicleId ?? "");
+        chooseVehicle(selectedReports[0].vehicleId ?? "");
         setStarting(false);
       }
     } catch (cause) {
@@ -534,18 +548,18 @@ export default function DriverReport({ initialReportId, initialDate, returnMonth
       try {
         await saveBeforeSwitch();
         resetSelection(item.serviceDate);
-        setSelectedVehicle(item.vehicleId ?? "");
+        chooseVehicle(item.vehicleId ?? "");
         setSelected(item.id); setStarting(false);
       } catch (cause) {
         console.error("Driver report selection failed.", cause);
         setError(cause instanceof Error ? cause.message : "无法保存当前草稿，请重试。");
       } finally { switchLock.current = false; setSavingDraft(false); }
     }
-    async function selectSavedDraft(id: string) {
-      if (saving || savingDraft || switchLock.current || !data || id === currentDraftId) return;
-      switchLock.current = true; setSavingDraft(true);
+    async function selectSavedDraft(id: string, switching = true) {
+      if (saving || (switching && (savingDraft || switchLock.current)) || !data || id === currentDraftId) return;
+      if (switching) { switchLock.current = true; setSavingDraft(true); }
       try {
-        await saveBeforeSwitch();
+        if (switching) await saveBeforeSwitch();
         if (!draftOwner.current) throw new Error("无法确认草稿所属账号。");
         const local = readReportDraft(sessionStorage, draftOwner.current, id);
         const cloud = vehicleDrafts.find(item => item.draftId === id);
@@ -556,7 +570,7 @@ export default function DriverReport({ initialReportId, initialDate, returnMonth
           throw new Error("草稿对应的日报已变化，草稿未删除，请联系管理员核对。");
         cloudBase.current = draftBase(restored, cloud);
         setCurrentDraftId(id); setSelected(linked?.id ?? null); setStarting(!linked);
-        setSelectedVehicle(restored.fields["report-header/vehicleId"] ?? linked?.vehicleId ?? "");
+        chooseVehicle(restored.fields["report-header/vehicleId"] ?? linked?.vehicleId ?? "");
         setNewDate(restored.serviceDate); setAssignment(restored.assignment);
         setDraft(restored); setDraftStopIds(restored.stopIds ?? []);
         setRemovedStopIds(Object.keys(restored.fields).filter(key => key.startsWith("report-deleted-stop/"))
@@ -569,8 +583,48 @@ export default function DriverReport({ initialReportId, initialDate, returnMonth
       } catch (cause) {
         console.error("Driver draft selection failed.", cause);
         setError(cause instanceof Error ? cause.message : "无法读取草稿，请重试。");
-      } finally { switchLock.current = false; setSavingDraft(false); }
+      } finally { if (switching) { switchLock.current = false; setSavingDraft(false); } }
     }
+  async function deleteDraft(id: string) {
+    if (!draftOwner.current || saving || savingDraft || switchLock.current || !data) return;
+    const cloud = vehicleDrafts.find(item => item.draftId === id);
+    const local = readReportDraft(sessionStorage, draftOwner.current, id);
+    if (!cloud && !local) return;
+    const linked = data.reports.find(item => item.id === (cloud?.reportId ?? local?.reportId));
+    if (!window.confirm(linked ? "确定删除这份未提交的修改草稿？已提交日报不会删除。" :
+      "确定删除这份草稿？删除后无法恢复。")) return;
+    switchLock.current = true; setSavingDraft(true);
+    try {
+      if (cloud) {
+        const response = await fetch("/api/driver/report-vehicle-drafts", {
+          method: "DELETE", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ expected: cloud }),
+        });
+        const result = await response.json();
+        if (response.status === 401) { location.replace("/driver/login"); throw new Error("登录状态已失效，請重新登录。"); }
+        if (!response.ok) throw new Error(typeof result.error === "string" ? result.error : "无法删除线上草稿，请重试。");
+      }
+      writeReportDraft(sessionStorage, draftOwner.current, null, id);
+      setLocalDrafts(readReportDrafts(sessionStorage, draftOwner.current));
+      setVehicleDrafts(current => current.filter(item => item.draftId !== id));
+      if (id === currentDraftId) {
+        const next = vehicleDrafts.find(item => item.draftId !== id && item.serviceDate === serviceDate)?.draftId ??
+          localDrafts.find(item => item.id && item.id !== id && item.draft.serviceDate === serviceDate)?.id;
+        if (next) {
+          setDirty(false);
+          await selectSavedDraft(next, false);
+        } else if (linked) {
+          resetSelection(serviceDate); setSelected(linked.id); chooseVehicle(linked.vehicleId ?? ""); setStarting(false);
+        } else {
+          resetSelection(serviceDate);
+        }
+      }
+      setNotice("草稿已删除。");
+    } catch (cause) {
+      console.error("Driver report draft deletion failed.", cause);
+      setError(cause instanceof Error ? cause.message : "草稿删除失败，请重试。");
+    } finally { switchLock.current = false; setSavingDraft(false); }
+  }
   useEffect(() => {
     if (busy || saving || dirty || starting) return;
     const controller = new AbortController();
@@ -657,7 +711,10 @@ export default function DriverReport({ initialReportId, initialDate, returnMonth
     void loadOptions();
     return () => controller.abort();
   }, [serviceDate, revision]);
-  useEffect(() => { persistRef.current = persistDraft; });
+  useEffect(() => {
+    selection.current = { date: serviceDate, reportId: selected, draftId: currentDraftId };
+    persistRef.current = persistDraft;
+  });
   function readHeader(force = false, snapshot?: FormData) {
     if (!headerForm.current || (!force && !headerForm.current.reportValidity())) throw new Error("請检查日期、点呼時間、車両番号、運転手和客数。");
     const fields = snapshot ?? new FormData(headerForm.current);
@@ -853,6 +910,17 @@ export default function DriverReport({ initialReportId, initialDate, returnMonth
     dayDrafts.set(item.draftId, { fields: item.fields, reportId: item.reportId });
   for (const item of localDrafts) if (item.id && item.draft.serviceDate === serviceDate)
     dayDrafts.set(item.id, { fields: item.draft.fields, reportId: item.draft.reportId });
+  const activeVehicle = vehicleOptions?.serviceDate === serviceDate
+    ? vehicleOptions.vehicles.find(vehicle => vehicle.id === selectedVehicle) : undefined;
+  const historicalVehicle = report?.vehicleId && vehicleOptions?.serviceDate === serviceDate &&
+    !vehicleOptions.vehicles.some(item => item.id === report.vehicleId)
+    ? { id: report.vehicleId, plate: report.header?.vehicleNumber ?? "", name: "历史车辆" } : undefined;
+  const vehicleChoices = [...(historicalVehicle ? [historicalVehicle] : []), ...(vehicleOptions?.serviceDate === serviceDate
+    ? vehicleOptions.vehicles : [])].filter(vehicle =>
+      `${vehicle.plate} ${vehicle.name}`.toLocaleLowerCase().includes(vehicleSearch.trim().toLocaleLowerCase()));
+  const vehicleLabel = activeVehicle ? `${activeVehicle.plate || "未登记车牌"} · ${activeVehicle.name}` :
+    historicalVehicle && historicalVehicle.id === selectedVehicle ? `${historicalVehicle.plate || "历史车辆"}（历史车辆）` :
+    report && !report.vehicleId ? `保留历史车牌：${report.header?.vehicleNumber || "待核对"}` : "请选择车辆";
   return <main className={`driver-main ${styles.report}`} onInput={handleDraftEdit} onChange={handleDraftEdit} onBlur={queueDraft}>
     <DriverNavigation active="report" busy={saving || savingDraft}
       canLeave={() => !lock.current && !switchLock.current && !savingDraft && persistDraft()} />
@@ -866,6 +934,7 @@ export default function DriverReport({ initialReportId, initialDate, returnMonth
         if (dirty && !window.confirm("刷新会放弃本机尚未保存的修改，已保存的线上草稿会保留。是否继续？")) return;
         void (async () => {
           if (!await discardDraft()) return;
+          resume.current = selection.current;
           setDirty(false);
           setData(null); setDefaults(null); setAssignment(""); setDefaultsError(""); setBusy(true); setError(""); setRevision(v => v + 1);
         })();
@@ -884,19 +953,33 @@ export default function DriverReport({ initialReportId, initialDate, returnMonth
       {(data.reports.some(item => item.serviceDate === serviceDate) || dayDrafts.size > 0) &&
         <section className="driver-card" aria-label="当天日报和草稿">
           <h2>当天日报和草稿</h2>
-          {data.reports.filter(item => item.serviceDate === serviceDate).map(item =>
-            <button type="button" className="driver-link" key={item.id} disabled={saving || savingDraft}
+          <div className={styles.reportChoices}>
+          {data.reports.filter(item => item.serviceDate === serviceDate).map(item => {
+            const current = selected === item.id && !draft;
+            return <button type="button" className={styles.reportChoice} key={item.id}
+              aria-current={current ? "true" : undefined} disabled={saving || savingDraft}
               onClick={() => void selectSavedReport(item)}>
-              已提交 · {item.header?.vehicleNumber || "车牌待核对"}
-            </button>)}
+              <span>已提交 · {item.header?.vehicleNumber || "车牌待核对"}</span>
+              {current && <small>当前选中</small>}
+            </button>;
+          })}
           {[...dayDrafts].map(([id, item], index) => {
             const vehicleId = item.fields["report-header/vehicleId"];
             const label = vehicleOptions?.vehicles.find(vehicle => vehicle.id === vehicleId)?.plate ||
               (item.reportId ? data.reports.find(report => report.id === item.reportId)?.header?.vehicleNumber : "") ||
               "车辆待选择";
-            return <button type="button" className="driver-link" key={id} disabled={saving || savingDraft}
-              onClick={() => void selectSavedDraft(id)}>草稿 {index + 1} · {label}</button>;
+            const current = currentDraftId === id;
+            return <div className={styles.draftChoice} key={id}>
+              <button type="button" className={styles.reportChoice} aria-label={`草稿 ${index + 1} · ${label}`}
+                aria-current={current ? "true" : undefined}
+                disabled={saving || savingDraft} onClick={() => void selectSavedDraft(id)}>
+                <span>草稿 {index + 1} · {label}</span>{current && <small>当前选中</small>}
+              </button>
+              <button type="button" className={styles.deleteDraft} aria-label={`删除草稿 ${index + 1}`}
+                disabled={saving || savingDraft} onClick={() => void deleteDraft(id)}>删除</button>
+            </div>;
           })}
+          </div>
         </section>}
       <section key={currentDraftId} className="driver-card driver-stops driver-report-card" aria-label="日報">
         <form id="report-header" ref={headerForm} key={`header-${report?.id ?? "new"}-${report?.version ?? 0}-${report?.header?.vehicleNumber ?? ""}-${report?.header?.assignmentId ?? ""}`} className="driver-report-header"
@@ -905,7 +988,7 @@ export default function DriverReport({ initialReportId, initialDate, returnMonth
         {!report && defaultsError && <p className="driver-error" role="alert">{defaultsError}</p>}
         {vehicleOptionsError && <p className="driver-error" role="alert">{vehicleOptionsError}</p>}
         <div className={styles.dateAndPassengers}>
-          <label>日期<input name="serviceDate" aria-label="日期" type="date" required
+          <label className={styles.dateField}>日期<input name="serviceDate" aria-label="日期" type="date" required
             disabled={saving || savingDraft} value={report?.serviceDate ?? serviceDate}
             onChange={e => selectReportDate(e.target.value)} /></label>
           <label>客数<input key={`passengers-${report?.id ?? serviceDate}`} name="passengerCount" aria-label="客数" type="number"
@@ -913,18 +996,42 @@ export default function DriverReport({ initialReportId, initialDate, returnMonth
             defaultValue={draftFields?.["report-header/passengerCount"] ?? report?.header?.passengerCount ?? ""} /></label>
         </div>
         <div className={styles.driverFields}>
-          <label>車両番号<select name="vehicleId" aria-label="車両番号"
-            disabled={saving || savingDraft || vehicleOptions?.serviceDate !== serviceDate}
-            value={selectedVehicle}
-            onChange={event => { setSelectedVehicle(event.target.value); setDirty(true); }}>
-            <option value="">{report && !report.vehicleId
-              ? `保留历史车牌：${report.header?.vehicleNumber || "待核对"}` : "请选择车辆"}</option>
-            {report?.vehicleId && !vehicleOptions?.vehicles.some(item => item.id === report.vehicleId) &&
-              <option value={report.vehicleId}>{report.header?.vehicleNumber || "历史车辆"}（历史车辆）</option>}
-            {vehicleOptions?.vehicles.map(vehicle => <option key={vehicle.id} value={vehicle.id}>
-              {vehicle.plate || "未登记车牌"} · {vehicle.name}
-            </option>)}
-          </select></label>
+          <div className={styles.vehicleField}>
+            <span id="driver-report-vehicle-label">車両番号</span>
+            <input ref={vehicleInput} type="hidden" name="vehicleId" value={selectedVehicle} />
+            <button ref={vehicleTrigger} type="button" className={styles.vehicleTrigger} aria-label="車両番号"
+              aria-labelledby="driver-report-vehicle-label driver-report-vehicle-value"
+              aria-expanded={vehiclePickerOpen} aria-controls="driver-report-vehicles"
+              disabled={saving || savingDraft || vehicleOptions?.serviceDate !== serviceDate}
+              onClick={() => { if (vehiclePickerOpen) closeVehiclePicker(); else setVehiclePickerOpen(true); }}>
+              <span id="driver-report-vehicle-value">{vehicleLabel}</span><span aria-hidden="true">⌄</span>
+            </button>
+            {vehiclePickerOpen && <div className={styles.vehiclePicker}
+              onKeyDown={event => {
+                if (event.key === "Escape") { closeVehiclePicker(); event.currentTarget.parentElement?.querySelector("button")?.focus(); }
+                if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+                  const buttons = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="option"]')];
+                  const current = buttons.indexOf(document.activeElement as HTMLButtonElement);
+                  const next = event.key === "ArrowDown" ? (current + 1) % buttons.length :
+                    (current <= 0 ? buttons.length - 1 : current - 1);
+                  if (buttons[next]) { event.preventDefault(); buttons[next].focus(); }
+                }
+              }}>
+              {(vehicleOptions?.vehicles.length ?? 0) > 5 && <input type="search" aria-label="搜索车辆" placeholder="搜索车牌或车辆名称"
+                value={vehicleSearch} onInput={event => event.stopPropagation()}
+                onChange={event => { event.stopPropagation(); setVehicleSearch(event.target.value); }} />}
+              <div id="driver-report-vehicles" role="listbox" aria-label="选择车辆">
+                <button type="button" role="option" aria-selected={!selectedVehicle}
+                  onClick={() => { chooseVehicle(""); setDirty(true); closeVehiclePicker(); vehicleTrigger.current?.focus(); queueDraft(); }}>请选择车辆</button>
+                {vehicleChoices.map(vehicle => <button type="button" role="option" key={vehicle.id}
+                  aria-selected={selectedVehicle === vehicle.id}
+                  onClick={() => { chooseVehicle(vehicle.id); setDirty(true); closeVehiclePicker(); vehicleTrigger.current?.focus(); queueDraft(); }}>
+                  <span>{vehicle.plate || "未登记车牌"}</span><small>{vehicle.name}</small>
+                </button>)}
+                {vehicleChoices.length === 0 && <p>没有匹配的车辆</p>}
+              </div>
+            </div>}
+          </div>
           <label>運転手<input key={report ? report.header?.driverName ?? "" : `${serviceDate}-${currentDefaults?.driverName ?? ""}`} name="driverName" aria-label="運転手"
             maxLength={100} disabled={saving || savingDraft}
             defaultValue={draftFields?.["report-header/driverName"] ?? report?.header?.driverName ?? currentDefaults?.driverName ?? ""} /></label>

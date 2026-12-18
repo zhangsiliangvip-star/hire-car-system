@@ -1,14 +1,33 @@
 .report :global(.driver-stops){padding:14px}
 .report :global(.driver-report-header){display:grid;grid-template-columns:minmax(0,1fr);gap:10px;margin:0 0 12px}
-.report :global(.driver-report-header) label{display:flex;flex-direction:column;min-width:0;padding:10px 12px;border:1px solid #e1e9e3;border-radius:12px;background:#f8faf8;font-size:15px;line-height:21px}
+.report :global(.driver-report-header) label,.vehicleField{display:flex;flex-direction:column;min-width:0;padding:10px 12px;border:1px solid #e1e9e3;border-radius:12px;background:#f8faf8;font-size:15px;line-height:21px}
 .dateAndPassengers,.driverFields,.dutyTimes{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;min-width:0}
 .report :global(.driver-duty-field){margin:0}
-.report :global(.driver-report-order-link) select{width:100%;min-width:0;min-height:48px;margin:4px 0 0;padding:8px 10px;border:1px solid #dbe5dd;border-radius:8px;background:white;font:inherit;font-size:17px}
 .report :global(.driver-report-header) input[type=hidden]{display:none}
 .report :global(.driver-report-header) input{box-sizing:border-box;display:block;width:100%;min-width:0;height:48px;min-height:48px;max-height:48px;margin:4px 0 0;padding:8px 10px;border:1px solid #dbe5dd;border-radius:8px;background:white;color:inherit;font:inherit;font-size:17px;line-height:28px}
 .report :global(.driver-report-header) input:is([type=date],[type=time]){-webkit-appearance:none;appearance:none}
 .report :global(.driver-report-header) input::-webkit-date-and-time-value{min-height:26px;line-height:26px;text-align:left;margin:0}
-.report :global(.driver-report-header) input::-webkit-datetime-edit{padding:0;line-height:26px}
+.report :global(.driver-report-header) input::-webkit-datetime-edit{padding:0;line-height:26px;white-space:nowrap}
+.report :global(.driver-report-header) input::-webkit-datetime-edit-fields-wrapper{white-space:nowrap}
+.vehicleTrigger{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;min-width:0;min-height:48px;margin-top:4px;padding:8px 10px;border:1px solid #dbe5dd;border-radius:8px;background:#fff;color:#172033;font:inherit;font-size:17px;text-align:left}
+.vehicleTrigger span:first-child{min-width:0;overflow-wrap:anywhere}
+.vehicleTrigger span:last-child{flex-shrink:0}
+.vehicleTrigger:disabled{opacity:.5}
+.vehiclePicker{margin-top:6px;padding:4px;border:1px solid #dbe5dd;border-radius:8px;background:#fff}
+.vehiclePicker [role=listbox]{max-height:240px;overflow:auto;overscroll-behavior:contain}
+.vehiclePicker [role=option]{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;min-height:48px;padding:8px 10px;border:0;border-radius:6px;background:#fff;color:#172033;font:inherit;text-align:left}
+.vehiclePicker [role=option] span{overflow-wrap:anywhere}
+.vehiclePicker [role=option] small{color:#607568;font-size:12px;text-align:right}
+.vehiclePicker [role=option][aria-selected=true]{background:#e1ece4;color:#24553b;font-weight:700}
+.vehiclePicker [role=option]:hover{background:#edf3ef}
+.vehiclePicker p{margin:8px;color:#607568}
+.reportChoices{display:grid;gap:8px}
+.draftChoice{display:flex;gap:8px;align-items:stretch}
+.reportChoice{display:flex;flex:1;align-items:center;justify-content:space-between;gap:8px;min-width:0;min-height:48px;padding:8px 12px;border:1px solid #dbe5dd;border-radius:8px;background:#fff;color:#416c55;font:inherit;text-align:left}
+.reportChoice span{min-width:0;overflow-wrap:anywhere}
+.reportChoice small{flex-shrink:0;font-size:11px}
+.reportChoice[aria-current=true]{border:2px solid #416c55;padding:7px 11px;background:#e1ece4;color:#24553b;font-weight:700}
+.deleteDraft{flex-shrink:0;min-width:48px;min-height:48px;padding:8px;border:1px solid #efd4ce;border-radius:8px;background:#fff;color:#a33;font:inherit;font-size:13px}
 .report :global(.driver-stops) > :global(.driver-muted){margin:0 0 4px;line-height:1.5}
 .report :global(.driver-stop-table){width:100%;table-layout:fixed;border-collapse:separate;border-spacing:0 8px;font-size:12px}
 .report :global(.driver-report-caption){position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
@@ -48,5 +67,12 @@
 .report{padding-bottom:100px}
 @media(max-width:639px){
   .report{padding-bottom:calc(88px + env(safe-area-inset-bottom))}
+  .report :global(.driver-report-header){grid-template-columns:repeat(2,minmax(0,1fr))}
+  .dateAndPassengers,.driverFields{display:contents}
+  .dateField{grid-column:1/-1;grid-row:1}
+  .dateAndPassengers label:not(.dateField){grid-column:1;grid-row:3}
+  .vehicleField{grid-column:1/-1;grid-row:2}
+  .driverFields > label{grid-column:2;grid-row:3}
+  .dutyTimes{grid-column:1/-1;grid-row:4}
   .floatingActions{right:0;bottom:0;left:0;grid-template-columns:1fr 1fr;gap:10px;padding:10px 16px calc(10px + env(safe-area-inset-bottom));border:0;border-top:1px solid #d5e0d8;border-radius:0;box-shadow:0 -4px 16px rgba(24,52,36,.12)}
 }

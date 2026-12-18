@@ -26,7 +26,9 @@ function load(relative, mocks = {}, globals = {}) {
       name === "@/lib/driver/report-draft" ? load("lib/driver/report-draft.ts") :
       name === "./report.module.css" ? { default: { report: "driver-report", floatingActions: "driver-report-actions",
         dateAndPassengers: "driver-report-date-passengers", driverFields: "driver-report-driver-fields",
-        dutyTimes: "driver-report-duty-times" } } : require(name),
+        dutyTimes: "driver-report-duty-times", dateField: "driver-report-date-field", vehicleField: "driver-report-vehicle-field",
+        vehicleTrigger: "driver-report-vehicle-trigger", vehiclePicker: "driver-report-vehicle-picker",
+        reportChoice: "driver-report-choice", draftChoice: "driver-report-draft-choice", deleteDraft: "driver-report-delete-draft" } } : require(name),
     Request, Response, Headers, URL, Date, Intl, Error, process, queueMicrotask, console: { error() {} }, ...globals,
   });
   return compiled.exports;
@@ -67,7 +69,7 @@ const walkElements = node => !React.isValidElement(node) ? [] :
 
 function draftHarness({ storage = memoryStorage(), user = id, saved = fixture, savedReports, details = [],
   cloudDrafts = [], createdReport, initialReportId, initialDate, status = 200, disableHeaderAfterDraft = false,
-  hasOrders = true, beforeDraftSave, confirm = () => { throw new Error("Navigation must not discard the draft."); } } = {}) {
+  hasOrders = true, beforeDraftSave, deleteStatus = 200, confirm = () => { throw new Error("Navigation must not discard the draft."); } } = {}) {
   const states = [], refs = [], effects = [], events = new Map();
   const headerInputs = [], tableInputs = [];
   let stateCursor = 0, refCursor = 0, authChange, cleanup, headerDisabled = false;
@@ -110,6 +112,12 @@ function draftHarness({ storage = memoryStorage(), user = id, saved = fixture, s
     },
     fetch: async (url, options) => {
       if (options?.method) requests.push({ url, options });
+      if (options?.method === "DELETE" && url === "/api/driver/report-vehicle-drafts") {
+        if (deleteStatus !== 200) return Response.json({ error: "线上草稿已变化，請刷新核对。" }, { status: deleteStatus });
+        const target = JSON.parse(options.body).expected.draftId;
+        cloudDrafts = cloudDrafts.filter(item => item.draftId !== target);
+        return Response.json({ ok: true });
+      }
       if (options?.method === "POST") {
         if (url === "/api/driver/report-vehicle-drafts") {
           if (disableHeaderAfterDraft) headerDisabled = true;
@@ -623,7 +631,7 @@ test("switching between same-day drafts preserves the current draft and its fiel
   h.field("report-checkout", "km", "123");
   await h.edit();
   const select = walkElements(h.render()).find(node => node.type === "button" &&
-    Array.isArray(node.props.children) && node.props.children.join("").startsWith("草稿 2"));
+    node.props["aria-label"]?.startsWith("草稿 2"));
   select.props.onClick();
   await new Promise(done => setImmediate(done));
   html = renderToStaticMarkup(h.render());
@@ -633,6 +641,92 @@ test("switching between same-day drafts preserves the current draft and its fiel
   assert.equal(body.draft.draftId, firstId);
   assert.equal(body.draft.fields["report-checkout/address"], "First updated");
   assert.equal(reportDrafts.readReportDraft(h.storage, id, firstId).fields["report-checkout/km"], "123");
+});
+
+test("mobile vehicle picker selects explicitly and keeps its value in the draft", async () => {
+  const h = draftHarness({ saved: null, initialDate: fixture.serviceDate });
+  await h.loadPage();
+  await h.loadDefaults();
+  let trigger = walkElements(h.render()).find(node => node.props["aria-label"] === "車両番号");
+  assert.equal(trigger.props["aria-expanded"], false);
+  trigger.props.onClick();
+  const options = walkElements(h.render()).filter(node => node.props.role === "option");
+  assert.equal(options.length, 2);
+  options.find(node => React.isValidElement(node.props.children?.[0]) &&
+    node.props.children[0].props.children === "Linked plate").props.onClick();
+  trigger = walkElements(h.render()).find(node => node.props["aria-label"] === "車両番号");
+  assert.equal(trigger.props["aria-expanded"], false);
+  assert.equal(walkElements(h.render()).find(node => node.props.name === "vehicleId").props.value, id);
+  h.field("report-checkout", "address", "Test");
+  await h.edit();
+  assert.equal(reportDrafts.readReportDrafts(h.storage, id)[0].draft.fields["report-header/vehicleId"], id);
+});
+
+test("draft selection is marked and deleting a non-current cloud and local draft preserves the current one", async () => {
+  const firstId = id.replace(/1$/, "2"), secondId = id.replace(/1$/, "3");
+  const base = { reportId: null, version: 0, serviceDate: fixture.serviceDate, assignment: "", stopIds: [] };
+  const h = draftHarness({ saved: null, initialDate: fixture.serviceDate, confirm: () => true, cloudDrafts: [
+    { ...base, draftId: firstId, fields: { "report-checkout/address": "First" } },
+    { ...base, draftId: secondId, fields: { "report-checkout/address": "Second" } },
+  ] });
+  await h.loadPage();
+  const choices = () => walkElements(h.render()).filter(node => node.props["aria-label"]?.startsWith("草稿 "));
+  assert.equal(choices()[0].props["aria-current"], "true");
+  assert.equal(choices()[1].props["aria-current"], undefined);
+  const second = { ...base, draftId: secondId, starting: true, fields: {} };
+  reportDrafts.writeReportDraft(h.storage, id, second, secondId);
+  const remove = walkElements(h.render()).find(node => node.props["aria-label"] === "删除草稿 2");
+  await remove.props.onClick();
+  await new Promise(done => setImmediate(done));
+  assert.equal(reportDrafts.readReportDraft(h.storage, id, secondId), null);
+  assert.equal(JSON.parse(h.requests.find(request => request.options.method === "DELETE").options.body).expected.draftId, secondId);
+  assert.equal(h.states[1], null);
+  assert.equal(choices().length, 1);
+});
+
+test("deleting a linked modification draft keeps its submitted report and restores its vehicle", async () => {
+  const draftId = id.replace(/1$/, "4");
+  const base = { reportId: id, version: 1, serviceDate: fixture.serviceDate, assignment: "", stopIds: [] };
+  const h = draftHarness({ initialReportId: id, initialDate: fixture.serviceDate, details: [fixture], confirm: () => true, cloudDrafts: [
+    { ...base, draftId, fields: { "report-header/vehicleId": id } },
+  ] });
+  await h.loadPage();
+  assert.equal(h.states[1], id);
+  const remove = walkElements(h.render()).find(node => node.props["aria-label"] === "删除草稿 1");
+  assert.ok(remove, renderToStaticMarkup(h.render()));
+  await remove.props.onClick();
+  await new Promise(done => setImmediate(done));
+  assert.equal(h.states[1], id);
+  assert.match(renderToStaticMarkup(h.render()), /已提交 ·/);
+  assert.equal(h.requests.filter(request => request.options.method === "DELETE").length, 1);
+});
+
+test("a conflicting cloud deletion leaves the local draft and selected state intact", async () => {
+  const draftId = id.replace(/1$/, "5");
+  const base = { reportId: null, version: 0, serviceDate: fixture.serviceDate, assignment: "", stopIds: [] };
+  const h = draftHarness({ saved: null, initialDate: fixture.serviceDate, confirm: () => true, deleteStatus: 409,
+    cloudDrafts: [{ ...base, draftId, fields: { "report-checkout/address": "Keep" } }] });
+  await h.loadPage();
+  const local = { ...base, draftId, starting: true, fields: { "report-checkout/address": "Keep" } };
+  reportDrafts.writeReportDraft(h.storage, id, local, draftId);
+  await walkElements(h.render()).find(node => node.props["aria-label"] === "删除草稿 1").props.onClick();
+  await new Promise(done => setImmediate(done));
+  assert.equal(reportDrafts.readReportDraft(h.storage, id, draftId).fields["report-checkout/address"], "Keep");
+  assert.match(renderToStaticMarkup(h.render()), /线上草稿已变化/);
+});
+
+test("returning to the page preserves a clean selected date and does not unmount the report", async () => {
+  const h = draftHarness({ saved: null, initialDate: fixture.serviceDate });
+  await h.loadPage();
+  await h.selectDate("2026-10-28");
+  h.render();
+  h.visibility("hidden");
+  h.visibility("visible");
+  assert.equal(h.states[10], "2026-10-28");
+  assert.notEqual(h.states[0], null);
+  await h.loadPage();
+  assert.equal(h.states[10], "2026-10-28");
+  assert.match(renderToStaticMarkup(h.render()), /value="2026-10-28"/);
 });
 
 test("editing during an asynchronous draft save blocks switching and preserves the latest fields", async () => {
@@ -650,7 +744,7 @@ test("editing during an asynchronous draft save blocks switching and preserves t
   h.field("report-checkout", "address", "Before save");
   await h.edit();
   const select = walkElements(h.render()).find(node => node.type === "button" &&
-    Array.isArray(node.props.children) && node.props.children.join("").startsWith("草稿 2"));
+    node.props["aria-label"]?.startsWith("草稿 2"));
   select.props.onClick();
   h.field("report-checkout", "address", "Edited during save");
   release();
@@ -658,7 +752,7 @@ test("editing during an asynchronous draft save blocks switching and preserves t
   assert.match(renderToStaticMarkup(h.render()), /保存期间内容发生变化/);
   assert.equal(reportDrafts.readReportDraft(h.storage, id, firstId).fields["report-checkout/address"], "Edited during save");
   assert.ok(walkElements(h.render()).some(node => node.type === "button" &&
-    Array.isArray(node.props.children) && node.props.children.join("").startsWith("草稿 2")));
+    node.props["aria-label"]?.startsWith("草稿 2")));
 });
 
 test("changing the date does not mistake the controlled date reset for a concurrent edit", async () => {
@@ -1443,19 +1537,20 @@ test("incomplete new report stays editable before vehicle selection and uses gar
     null, "", "", false, false, 0, Date.now(), false, false, fixture.serviceDate, defaultsFixture, "", "", null, [], [], false,
     [], [], "", { serviceDate: fixture.serviceDate, vehicles: [{ id, name: "Test", plate: "Linked plate" }], hasOrders: true }, "", ""];
   const runtime = require("react/jsx-runtime");
-  let cursor; let refCursor; let select; let checkoutProps;
+  let cursor; let refCursor; let select; let checkoutProps; let vehicleOption;
   const header = { reportValidity: () => true, fields: { serviceDate: fixture.serviceDate,
     vehicleNumber: "Manual plate", driverName: "Manual name", passengerCount: "" } };
   function capture(create) {
     return (type, props, ...rest) => {
       if (props?.["aria-label"] === "車両番号") select = props;
+      if (props?.role === "option" && props["aria-selected"] === false) vehicleOption = props;
       if (typeof type === "function" && type.name === "LocationRows") checkoutProps = props;
       return create(type, props, ...rest);
     };
   }
   const Component = load("app/driver/report/report.tsx", {
     react: { ...React, useEffect() {}, useRef: v => ({ current: refCursor++ === 1 ? header : v }),
-      useState: initial => { const i = cursor++; if (i >= states.length) return [initial, () => {}];
+      useState: initial => { const i = cursor++; if (i >= states.length) states[i] = initial;
         return [states[i], v => { states[i] = typeof v === "function" ? v(states[i]) : v; }]; } },
     "react/jsx-runtime": { ...runtime, jsx: capture(runtime.jsx), jsxs: capture(runtime.jsxs) },
     "next/link": { default: ({ children, ...props }) => React.createElement("a", props, children) },
@@ -1473,7 +1568,9 @@ test("incomplete new report stays editable before vehicle selection and uses gar
   assert.deepEqual([...headerMarkup.matchAll(/aria-label="([^"]+)"/g)].map(match => match[1]),
     ["日期", "客数", "車両番号", "運転手", "出勤点呼時間", "退勤点呼時間"]);
   assert.doesNotMatch(headerMarkup, /driver-card/);
-  select.onChange({ target: { value: id } });
+  select.onClick();
+  render();
+  vehicleOption.onClick();
   html = render();
   assert.equal(checkoutProps.disabled, false);
   assert.doesNotMatch(html, /关联当天訂単|Linked order name/);
@@ -1484,6 +1581,7 @@ test("incomplete new report stays editable before vehicle selection and uses gar
   assert.doesNotMatch(html, /value="Owner garage"/);
   states[0] = { reports: [{ ...fixture, header: { vehicleNumber: "Saved plate", driverName: "Saved name", passengerCount: null } }], depot: null };
   states[1] = fixture.id;
+  states[23] = "";
   html = render();
   assert.match(html, /保留历史车牌：Saved plate/);
   assert.match(html, /value="Saved name"/);
