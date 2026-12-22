@@ -30,9 +30,10 @@ type Props = {
   regionId: string | null;
   drivers: Driver[];
   vehicles: Vehicle[];
+  readOnly?: boolean;
 };
 
-export function NoOrderAdvanceAdmin({ month, onMonthChange, regionId, drivers, vehicles }: Props) {
+export function NoOrderAdvanceAdmin({ month, onMonthChange, regionId, drivers, vehicles, readOnly = false }: Props) {
   const [date, setDate] = useState("");
   const [driverId, setDriverId] = useState("");
   const [vehicleId, setVehicleId] = useState("");
@@ -84,6 +85,7 @@ export function NoOrderAdvanceAdmin({ month, onMonthChange, regionId, drivers, v
   }, [month, regionId, date, driverId, vehicleId, status, revision]);
 
   async function mutate(row: NoOrderAdvanceAdminRow, action: "approve" | "reject" | "cancel") {
+    if (readOnly) return;
     const note = notes[row.id] ?? "";
     if ((action === "reject" || action === "cancel") && !note.trim()) {
       setError(action === "reject" ? "驳回时请填写审核原因。" : "取消时请填写原因。");
@@ -227,7 +229,7 @@ export function NoOrderAdvanceAdmin({ month, onMonthChange, regionId, drivers, v
               })}
             </ol>
           </details>
-          {row.status === "pending" && <div className="mt-3 flex flex-wrap items-end gap-2">
+          {row.status === "pending" && !readOnly && <div className="mt-3 flex flex-wrap items-end gap-2">
             <label className="min-w-[220px] flex-1 text-sm">审核意见（驳回必填）
               <textarea value={notes[row.id] ?? ""} maxLength={500} disabled={busyId === row.id}
                 onChange={event => setNotes(current => ({ ...current, [row.id]: event.target.value }))}
@@ -239,7 +241,7 @@ export function NoOrderAdvanceAdmin({ month, onMonthChange, regionId, drivers, v
             <button type="button" disabled={Boolean(busyId)} onClick={() => void mutate(row, "reject")}
               className="rounded bg-rose-700 px-4 py-2 text-white disabled:opacity-50">驳回</button>
           </div>}
-          {row.status === "approved" && <div className="mt-3 flex flex-wrap items-end gap-2">
+          {row.status === "approved" && !readOnly && <div className="mt-3 flex flex-wrap items-end gap-2">
             <label className="min-w-[220px] flex-1 text-sm">取消原因
               <input value={notes[row.id] ?? ""} maxLength={500} disabled={busyId === row.id}
                 onChange={event => setNotes(current => ({ ...current, [row.id]: event.target.value }))}

@@ -3,6 +3,7 @@ import { jsonResponse } from "@/lib/api-response";
 import { getAuthenticatedProfile } from "@/lib/supabase/authorization";
 import { isDriverActionOrigin } from "@/lib/driver/assignment-action";
 import { shiftDataSchema, shiftMonthSchema, shiftSubmissionSchema } from "@/lib/driver/shifts";
+import { canManageBusiness } from "@/lib/account-access";
 
 const querySchema = z.object({ driverId: z.uuid(), month: shiftMonthSchema }).strict();
 const submissionSchema = z.object({ driverId: z.uuid(), shift: shiftSubmissionSchema }).strict();
@@ -40,6 +41,7 @@ export async function POST(request: Request) {
   try {
     const { supabase, profile } = await getAuthenticatedProfile();
     if (!profile) return jsonResponse({ error: "需要后台账号。" }, { status: 403 });
+    if (!canManageBusiness(profile.role)) return jsonResponse({ error: "访客账号只读。" }, { status: 403 });
     if (!isDriverActionOrigin(request))
       return jsonResponse({ error: "請求来源无效。" }, { status: 403 });
     if (request.headers.get("content-type")?.split(";")[0] !== "application/json")

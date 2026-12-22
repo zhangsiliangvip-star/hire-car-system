@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { jsonResponse } from "@/lib/api-response";
-import { getAuthenticatedProfile } from "@/lib/supabase/authorization";
+import { canAccessCompanyOrder, getAuthenticatedProfile } from "@/lib/supabase/authorization";
+import { canManageBusiness } from "@/lib/account-access";
 
 const schema = z.object({
   orderId: z.string().uuid(),
@@ -19,6 +20,16 @@ export async function POST(request: Request) {
     }
     const parsed = schema.safeParse(body);
     if (!parsed.success) return jsonResponse({ error: "訂単或会社编号格式不正确。" }, { status: 400 });
+    if (!await canAccessCompanyOrder(supabase, profile, parsed.data.orderId))
+      return jsonResponse({ error: "无权访问该订单。" }, { status: 403 });
+    if (!canManageBusiness(profile.role)) {
+      const { data, error } = await supabase.rpc("read_invoice_number", {
+        p_order_id: parsed.data.orderId, p_company_id: parsed.data.companyId,
+      });
+      if (error) throw error;
+      if (typeof data !== "string") return jsonResponse({ error: "该订单尚未分配请求书编号；访客不能分配编号。" }, { status: 409 });
+      return jsonResponse({ number: data });
+    }
     const { data, error } = await supabase.rpc("allocate_invoice_number", {
       p_order_id: parsed.data.orderId,
       p_company_id: parsed.data.companyId,
