@@ -8,7 +8,8 @@ const source = readFileSync(new URL("../app/page.tsx", import.meta.url), "utf8")
 const helperStart = source.indexOf("function getInitialActiveRegionId(");
 const helperEnd = source.indexOf("\nfunction SidebarIcon(", helperStart);
 assert.ok(helperStart >= 0 && helperEnd > helperStart);
-const context = { TOKYO_REGION_ID: "60000000-0000-4000-8000-000000000001" };
+const context = { TOKYO_REGION_ID: "60000000-0000-4000-8000-000000000001", canViewAllRegions: role => role === "admin" || role === "guest",
+  ALL_REGIONS_ID: "__all_regions__" };
 vm.createContext(context);
 vm.runInContext(ts.transpileModule(source.slice(helperStart, helperEnd), {
   compilerOptions: { target: ts.ScriptTarget.ES2020 },
