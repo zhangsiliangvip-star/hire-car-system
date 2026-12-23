@@ -12,6 +12,8 @@ Apply `20270120000000_company_guest_accounts.sql` before deploying this change. 
 
 Maintenance is controlled by `MAINTENANCE_MODE=true` in the Vercel Production environment (unset or `false` leaves the site open). Set it before merging #19 so that the first production deployment of this change is already in maintenance mode. It returns HTTP 503 for website and API routes before authentication, without changing Supabase. After the database migration and deployment verification, set it to `false` and redeploy Production. Do not enable it for Preview or Development unless explicitly testing maintenance. Existing open tabs should be closed before migration; the site and API reject new requests while enabled.
 
+An environment-variable change alone does not redeploy Vercel. If the dashboard asks for identity verification for a manual redeploy and that verification is unavailable, use the normal GitHub PR-to-main flow to trigger a new Production deployment with the latest environment settings. Do not push directly to main. This redeploy path does not rerun database migrations or remove business data; verify the production site and API after deployment.
+
 ## Vehicle expiry dates
 
 Vehicle inspection and compulsory-liability expiry editors accept Japanese era/year/month/day fields and preview the converted Gregorian date. Enter `1` for the first year of an era; invalid dates, dates outside the chosen era and incomplete entries block saving. Existing Gregorian dates are converted back when editing; lists, order details, storage, imports and expiry reminders continue to use Gregorian `YYYY-MM-DD`. Clearing the date remains supported. No database migration is required.
