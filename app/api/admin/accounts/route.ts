@@ -66,17 +66,18 @@ function toAccountProfile(row: {
   };
 }
 
-async function resolveCompany(admin: ReturnType<typeof createAdminClient>, value: {
+async function resolveCompany(supabase: Awaited<ReturnType<typeof getAuthenticatedProfile>>["supabase"], value: {
   company: string; companyId?: string | null; regionId: string; role: AccountProfile["role"];
 }) {
-  let query = admin.from("companies").select("id, name, region_id").eq("region_id", value.regionId);
+  // The service role can write profiles without having SELECT on companies.
+  let query = supabase.from("companies").select("id, name, region_id").eq("region_id", value.regionId);
   if (value.companyId) query = query.eq("id", value.companyId);
   else query = query.eq("name", value.company);
   const { data, error } = await query.maybeSingle();
   if (error) throw error;
   if (!data || data.name !== value.company) return null;
   if (value.role === "company") {
-    const { data: existing, error: existingError } = await admin.from("profiles")
+    const { data: existing, error: existingError } = await supabase.from("profiles")
       .select("id").eq("role", "company").eq("company_id", data.id);
     if (existingError) throw existingError;
     if (existing?.length) return { id: data.id, existing: existing[0].id };
@@ -118,7 +119,7 @@ export async function GET() {
 
 export async function POST(request: Request) {
   try {
-    const { response } = await requireAdmin();
+    const { identity, response } = await requireAdmin();
     if (response) return response;
 
     let body: unknown;
@@ -133,7 +134,7 @@ export async function POST(request: Request) {
     }
 
     const admin = createAdminClient();
-    const company = await resolveCompany(admin, parsed.data);
+    const company = await resolveCompany(identity.supabase, parsed.data);
     if (!company) return jsonResponse({ error: "所属公司不在所选地域，請重新选择。" }, { status: 400 });
     if (company.existing) return jsonResponse({ error: "该公司在此地域已有公司账号，請编辑现有账号。" }, { status: 409 });
     const metadata = {
@@ -273,7 +274,7 @@ export async function PATCH(request: Request) {
     }
 
     const admin = createAdminClient();
-    const company = await resolveCompany(admin, parsed.data);
+    const company = await resolveCompany(identity.supabase, parsed.data);
     if (!company) return jsonResponse({ error: "所属公司不在所选地域，請重新选择。" }, { status: 400 });
     if (company.existing && company.existing !== parsed.data.userId)
       return jsonResponse({ error: "该公司在此地域已有公司账号，請编辑现有账号。" }, { status: 409 });
@@ -301,6 +302,9 @@ export async function PATCH(request: Request) {
     return jsonResponse({ ok: true });
   } catch (error) {
     console.error("Failed to update user profile.", error);
+    if (typeof error === "object" && error !== null && "code" in error && error.code === "42501") {
+      return jsonResponse({ error: "账号保存权限不足，请联系管理员检查数据库权限。" }, { status: 403 });
+    }
     return jsonResponse({ error: "保存账号資料失败。" }, { status: 500 });
   }
 }

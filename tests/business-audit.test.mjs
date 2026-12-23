@@ -2843,6 +2843,13 @@ test("administrator password creation and reset enforce roles, validation and ex
   const calls = [];
   const logged = [];
   const password = "Test-only-pass-42";
+  const companyClient = {
+    from(name) {
+      assert.equal(name, "companies");
+      return { select() { return this; }, eq() { return this; },
+        async maybeSingle() { return { data: { id: "70000000-0000-4000-8000-000000000009", name: "Company", region_id: region }, error: null }; } };
+    },
+  };
   const admin = {
     auth: { admin: {
       createUser: async (input) => {
@@ -2859,8 +2866,6 @@ test("administrator password creation and reset enforce roles, validation and ex
       },
     } },
     from(name) {
-      if (name === "companies") return { select() { return this; }, eq() { return this; },
-        async maybeSingle() { return { data: { id: "70000000-0000-4000-8000-000000000009", name: "Company", region_id: region }, error: null }; } };
       assert.equal(name, "profiles");
       let updating = false;
       return {
@@ -2877,7 +2882,7 @@ test("administrator password creation and reset enforce roles, validation and ex
   };
   const route = load("app\\api\\admin\\accounts\\route.ts", {
     "@/lib/driver/test-runtime": { isDriverPwaEnabled: () => driverFeatureEnabled },
-    "@/lib/supabase/authorization": { getAuthenticatedProfile: async () => ({ profile }) },
+    "@/lib/supabase/authorization": { getAuthenticatedProfile: async () => ({ profile, supabase: companyClient }) },
     "@/lib/supabase/admin": { createAdminClient: () => admin },
     "@/lib/api-response": { jsonResponse: (body, init) => Response.json(body, init) },
     "@/lib/supabase/pagination": {},
@@ -2975,13 +2980,17 @@ test("account creation distinguishes rate limits, existing users and database fa
   const { POST } = load("app\\api\\admin\\accounts\\route.ts", {
     "@/lib/driver/test-runtime": { isDriverPwaEnabled: () => false },
     "@/lib/supabase/authorization": {
-      getAuthenticatedProfile: async () => ({ profile: { role: "admin" } }),
+      getAuthenticatedProfile: async () => ({ profile: { role: "admin" }, supabase: {
+        from: name => {
+          assert.equal(name, "companies");
+          return { select() { return this; }, eq() { return this; },
+            async maybeSingle() { return { data: { id: "70000000-0000-4000-8000-000000000009", name: "Company", region_id: region }, error: null }; } };
+        },
+      } }),
     },
     "@/lib/supabase/admin": {
       createAdminClient: () => ({
         auth: { admin: { createUser: async () => ({ data: { user: null }, error: creationError }) } },
-        from: () => ({ select() { return this; }, eq() { return this; },
-          async maybeSingle() { return { data: { id: "70000000-0000-4000-8000-000000000009", name: "Company", region_id: region }, error: null }; } }),
       }),
     },
     "@/lib/api-response": { jsonResponse: (body, init) => Response.json(body, init) },
@@ -3005,6 +3014,51 @@ test("account creation distinguishes rate limits, existing users and database fa
     assert.equal(response.status, status);
     assert.ok((await response.json()).error.includes(text));
   }
+});
+
+test("account edits resolve companies with the authenticated administrator, not the service role", async () => {
+  const calls = [];
+  const companyId = "70000000-0000-4000-8000-000000000009";
+  let companyError = null;
+  const companyClient = {
+    from(name) {
+      calls.push(["staff", name]);
+      assert.equal(name, "companies");
+      return { select() { return this; }, eq(column, value) {
+        calls.push(["filter", column, value]); return this;
+      }, async maybeSingle() { return { data: companyError ? null : { id: companyId, name: "Company", region_id: region }, error: companyError }; } };
+    },
+  };
+  const service = {
+    from(name) {
+      calls.push(["service", name]);
+      assert.equal(name, "profiles");
+      return { update(value) { calls.push(["update", value]); return this; }, eq() { return this; },
+        select() { return this; }, async maybeSingle() { return { data: { id }, error: null }; } };
+    },
+  };
+  const route = load("app\\api\\admin\\accounts\\route.ts", {
+    "@/lib/driver/test-runtime": { isDriverPwaEnabled: () => false },
+    "@/lib/supabase/authorization": { getAuthenticatedProfile: async () => ({ profile: { id, role: "admin" }, supabase: companyClient }) },
+    "@/lib/supabase/admin": { createAdminClient: () => service },
+    "@/lib/api-response": { jsonResponse: (body, init) => Response.json(body, init) },
+    "@/lib/supabase/pagination": {}, "@/lib/delete-password": {},
+  }, { Response, Request });
+  const response = await route.PATCH(new Request("http://localhost/api/admin/accounts", {
+    method: "PATCH", body: JSON.stringify({ userId: id, fullName: "Test", company: "Company",
+      companyId, position: "操作", regionId: region, role: "admin" }),
+  }));
+  assert.equal(response.status, 200);
+  assert.ok(calls.some(call => call[0] === "staff" && call[1] === "companies"));
+  assert.ok(!calls.some(call => call[0] === "service" && call[1] === "companies"));
+  assert.ok(calls.some(call => call[0] === "update" && call[1].company_id === companyId));
+  companyError = { code: "42501" };
+  const denied = await route.PATCH(new Request("http://localhost/api/admin/accounts", {
+    method: "PATCH", body: JSON.stringify({ userId: id, fullName: "Test", company: "Company",
+      companyId, position: "操作", regionId: region, role: "admin" }),
+  }));
+  assert.equal(denied.status, 403);
+  assert.match((await denied.json()).error, /权限不足/);
 });
 
 test("vehicle-name options persist deletions, preserve selected names and restore defaults", () => {
