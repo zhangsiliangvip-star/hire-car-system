@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { jsonResponse } from "@/lib/api-response";
-import { getAuthenticatedProfile } from "@/lib/supabase/authorization";
+import { canAccessCompanyOrder, getAuthenticatedProfile } from "@/lib/supabase/authorization";
 import { isDriverPwaEnabled, isDriverPwaTestMode } from "@/lib/driver/test-runtime";
 import { isDriverActionOrigin } from "@/lib/driver/assignment-action";
 import { advanceEditSchema, advanceReconcileSchema, advanceStateSchema, orderAdvanceSchema, orderReceiptQuerySchema,
@@ -16,6 +16,8 @@ export async function GET(request: Request) {
     const parsed = orderReceiptQuerySchema.safeParse(Object.fromEntries(params));
     if (!parsed.success || [...params.keys()].some(key => params.getAll(key).length !== 1))
       return jsonResponse({ error: "訂単或日期无效。" }, { status: 400 });
+    if (!await canAccessCompanyOrder(supabase, profile, parsed.data.orderId))
+      return jsonResponse({ error: "无权查看该订单。" }, { status: 403 });
     const { data, error } = await supabase.rpc("staff_order_receipts", {
       target_order: parsed.data.orderId, target_date: parsed.data.date,
     });

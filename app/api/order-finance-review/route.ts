@@ -8,7 +8,7 @@ export async function GET(request: Request) {
   try {
     if (!isDriverPwaEnabled()) return jsonResponse({ enabled: false, rows: [] });
     const { supabase, profile } = await getAuthenticatedProfile();
-    if (profile?.role !== "admin") return jsonResponse({ error: "需要后台管理员。" }, { status: 403 });
+    if (profile?.role !== "admin" && profile?.role !== "guest") return jsonResponse({ error: "需要后台管理员。" }, { status: 403 });
     const params = new URL(request.url).searchParams;
     const month = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/).safeParse(params.get("month"));
     if (!month.success || params.getAll("month").length !== 1 || [...params.keys()].some(key => key !== "month"))

@@ -1,5 +1,7 @@
 import type { AuditedRecord } from "@/lib/audit";
 import type { DriverBank } from "@/lib/driver-bank";
+import type { AccountRole } from "@/lib/account-access";
+export type { AccountRole } from "@/lib/account-access";
 
 export type OrderStatus =
   | "仮予約"
@@ -210,8 +212,6 @@ export type DriverWageItem = AuditedRecord & {
 
 export type BatchAddType = "drivers" | "vehicles" | "sources" | "companies";
 
-export type AccountRole = "admin" | "user";
-
 export type Region = {
   id: string;
   name: string;
@@ -222,6 +222,7 @@ export type AccountProfile = {
   email: string;
   fullName: string;
   company: string;
+  companyId?: string | null;
   position: string;
   regionId: string;
   role: AccountRole;

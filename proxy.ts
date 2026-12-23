@@ -4,10 +4,19 @@ import { getSupabaseConfig } from "@/lib/supabase/config";
 import type { Database } from "@/lib/supabase/database.types";
 import { isDriverPath, isDriverPwaEnabled } from "@/lib/driver/test-runtime";
 import { sessionCookieName } from "@/lib/supabase/session";
+import { isMaintenanceEnabled, maintenanceResponse } from "@/lib/maintenance";
 
 export async function proxy(request: NextRequest) {
   if (process.env.NODE_ENV === "development" && request.nextUrl.pathname === "/_next/hmr") {
     return NextResponse.next();
+  }
+  if (isMaintenanceEnabled(process.env.MAINTENANCE_MODE)) {
+    const maintenance = maintenanceResponse(request.nextUrl.pathname);
+    return maintenance.html
+      ? new NextResponse(maintenance.body, {
+        status: maintenance.status, headers: { ...maintenance.headers, "Content-Type": "text/html; charset=utf-8" },
+      })
+      : NextResponse.json(maintenance.body, { status: maintenance.status, headers: maintenance.headers });
   }
   const { url, publishableKey } = getSupabaseConfig();
   const pathname = request.nextUrl.pathname;

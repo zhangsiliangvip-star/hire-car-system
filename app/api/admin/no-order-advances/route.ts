@@ -25,7 +25,7 @@ export async function GET(request: Request) {
   try {
     if (!isDriverPwaEnabled()) return jsonResponse({ error: "功能未开放。" }, { status: 404 });
     const { supabase, profile } = await getAuthenticatedProfile();
-    if (profile?.role !== "admin") return jsonResponse({ error: "仅管理员可以查看无订单立替。" }, { status: 403 });
+    if (profile?.role !== "admin" && profile?.role !== "guest") return jsonResponse({ error: "仅管理员或访客可以查看无订单立替。" }, { status: 403 });
     const params = new URL(request.url).searchParams;
     const parsed = querySchema.safeParse(Object.fromEntries(params));
     if (!parsed.success || [...params.keys()].some(key => params.getAll(key).length !== 1)) {

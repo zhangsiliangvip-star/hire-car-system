@@ -26,9 +26,10 @@ export type Database = {
         email: string;
         full_name: string;
         company: string;
+        company_id: string | null;
         position: string;
         region_id: string;
-        role: "admin" | "user";
+        role: "admin" | "user" | "company" | "guest";
         email_confirmed: boolean;
         created_at: string;
       }>;
@@ -169,6 +170,7 @@ export type Database = {
     };
     Views: Record<string, never>;
     Functions: {
+      read_invoice_number: { Args: { p_order_id: string; p_company_id: string }; Returns: string | null };
       save_orders_if_unchanged: { Args: { entries: Json }; Returns: Json };
       save_orders_if_unchanged_v2: { Args: { entries: Json }; Returns: Json };
       staff_operation_reports: { Args: { target_month: string; target_region: string | null }; Returns: Json };

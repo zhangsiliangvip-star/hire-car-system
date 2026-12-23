@@ -6,16 +6,19 @@ import { jsonResponse } from "@/lib/api-response";
 import { readAllPages } from "@/lib/supabase/pagination";
 import { verifyDeletePassword } from "@/lib/delete-password";
 import { isDriverPwaEnabled } from "@/lib/driver/test-runtime";
+import { companyAccountMatches } from "@/lib/account-access";
 
 const createSchema = z.object({
   email: z.email().max(320),
   fullName: z.string().trim().min(1).max(200),
   company: z.string().trim().min(1).max(200),
+  companyId: z.string().uuid().nullish(),
   position: z.string().trim().min(1).max(200),
   regionId: z.string().uuid(),
-  role: z.enum(["admin", "user"]),
+  role: z.enum(["admin", "user", "company", "guest"]),
   password: z.string().min(8).max(128),
-}).strict();
+}).strict().refine(value => companyAccountMatches(value.role, value.companyId),
+  { message: "公司账号必须选择所属公司。" });
 
 const passwordSchema = z.object({
   userId: z.string().uuid(),
@@ -26,10 +29,12 @@ const updateSchema = z.object({
   userId: z.string().uuid(),
   fullName: z.string().trim().min(1).max(200),
   company: z.string().trim().min(1).max(200),
+  companyId: z.string().uuid().nullish(),
   position: z.string().trim().min(1).max(200),
   regionId: z.string().uuid(),
-  role: z.enum(["admin", "user"]),
-}).strict();
+  role: z.enum(["admin", "user", "company", "guest"]),
+}).strict().refine(value => companyAccountMatches(value.role, value.companyId),
+  { message: "公司账号必须选择所属公司。" });
 
 const deleteSchema = z.object({
   userId: z.string().uuid(),
@@ -41,6 +46,7 @@ function toAccountProfile(row: {
   email: string;
   full_name: string;
   company: string;
+  company_id: string | null | undefined;
   position: string;
   region_id: string;
   account_type: "pending" | "staff" | "driver" | undefined;
@@ -52,11 +58,30 @@ function toAccountProfile(row: {
     email: row.email,
     fullName: row.full_name,
     company: row.company,
+    companyId: row.company_id ?? null,
     position: row.position,
     regionId: row.region_id,
     role: row.role,
     emailConfirmed: row.email_confirmed,
   };
+}
+
+async function resolveCompany(admin: ReturnType<typeof createAdminClient>, value: {
+  company: string; companyId?: string | null; regionId: string; role: AccountProfile["role"];
+}) {
+  let query = admin.from("companies").select("id, name, region_id").eq("region_id", value.regionId);
+  if (value.companyId) query = query.eq("id", value.companyId);
+  else query = query.eq("name", value.company);
+  const { data, error } = await query.maybeSingle();
+  if (error) throw error;
+  if (!data || data.name !== value.company) return null;
+  if (value.role === "company") {
+    const { data: existing, error: existingError } = await admin.from("profiles")
+      .select("id").eq("role", "company").eq("company_id", data.id);
+    if (existingError) throw existingError;
+    if (existing?.length) return { id: data.id, existing: existing[0].id };
+  }
+  return { id: data.id, existing: null };
 }
 
 async function requireAdmin() {
@@ -78,7 +103,7 @@ export async function GET() {
     const data = await readAllPages((from, to) =>
       identity.supabase
         .from("profiles")
-        .select("id, email, full_name, company, position, region_id, account_type, role, email_confirmed")
+        .select("id, email, full_name, company, company_id, position, region_id, account_type, role, email_confirmed")
         .order("created_at")
         .order("id")
         .range(from, to),
@@ -108,6 +133,9 @@ export async function POST(request: Request) {
     }
 
     const admin = createAdminClient();
+    const company = await resolveCompany(admin, parsed.data);
+    if (!company) return jsonResponse({ error: "所属公司不在所选地域，請重新选择。" }, { status: 400 });
+    if (company.existing) return jsonResponse({ error: "该公司在此地域已有公司账号，請编辑现有账号。" }, { status: 409 });
     const metadata = {
       full_name: parsed.data.fullName,
       company: parsed.data.company,
@@ -154,7 +182,8 @@ export async function POST(request: Request) {
       .from("profiles")
       .update({
         role: parsed.data.role, region_id: parsed.data.regionId,
-        ...(isDriverPwaEnabled() ? { account_type: "staff" as const } : {}),
+        company_id: company.id,
+        ...(isDriverPwaEnabled() || ["company", "guest"].includes(parsed.data.role) ? { account_type: "staff" as const } : {}),
       })
       .eq("id", data.user.id)
       .select("id")
@@ -244,18 +273,26 @@ export async function PATCH(request: Request) {
     }
 
     const admin = createAdminClient();
+    const company = await resolveCompany(admin, parsed.data);
+    if (!company) return jsonResponse({ error: "所属公司不在所选地域，請重新选择。" }, { status: 400 });
+    if (company.existing && company.existing !== parsed.data.userId)
+      return jsonResponse({ error: "该公司在此地域已有公司账号，請编辑现有账号。" }, { status: 409 });
     const { data, error } = await admin
       .from("profiles")
       .update({
         full_name: parsed.data.fullName,
         company: parsed.data.company,
+        company_id: company.id,
         position: parsed.data.position,
         region_id: parsed.data.regionId,
         role: parsed.data.role,
+        ...(parsed.data.role === "company" || parsed.data.role === "guest" ? { account_type: "staff" as const } : {}),
       })
       .eq("id", parsed.data.userId)
       .select("id")
       .maybeSingle();
+    if (error?.code === "23505" && parsed.data.role === "company")
+      return jsonResponse({ error: "该公司在此地域已有公司账号，請编辑现有账号。" }, { status: 409 });
     if (error) throw error;
     if (!data) {
       return jsonResponse({ error: "该账号不存在或已削除。" }, { status: 404 });

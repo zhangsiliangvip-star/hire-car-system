@@ -5,6 +5,7 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { isDriverPwaEnabled, isDriverPwaTestMode } from "@/lib/driver/test-runtime";
 import { isDriverActionOrigin } from "@/lib/driver/assignment-action";
 import { driverAccountCreateSchema, driverEmailChangeSchema, driverLoginDataSchema, driverPasswordSchema } from "@/lib/driver/profile";
+import { canManageBusiness } from "@/lib/account-access";
 
 const targetSchema = z.object({
   driverId: z.uuid(), name: z.string(), regionId: z.uuid(),
@@ -24,10 +25,12 @@ export async function GET() {
     });
     const identity = await authorize();
     if (identity.response) return identity.response;
+    if (identity.profile.role === "guest")
+      return jsonResponse({ enabled: true, canManage: false, isAdmin: false, manageableRegionId: null, accounts: [] });
     const { data, error } = await identity.supabase.rpc("admin_driver_logins");
     if (error) throw error;
     return jsonResponse(driverLoginDataSchema.parse({
-      enabled: true, canManage: Boolean(process.env.SUPABASE_SERVICE_ROLE_KEY),
+      enabled: true, canManage: Boolean(process.env.SUPABASE_SERVICE_ROLE_KEY) && canManageBusiness(identity.profile.role),
       isAdmin: identity.profile.role === "admin", manageableRegionId: identity.profile.regionId,
       accounts: data,
     }));
@@ -40,6 +43,7 @@ async function write(request: Request, creating: boolean) {
   try {
     const identity = await authorize();
     if (identity.response) return identity.response;
+    if (!canManageBusiness(identity.profile.role)) return jsonResponse({ error: "访客账号只读。" }, { status: 403 });
     if (!isDriverActionOrigin(request, process.env.NODE_ENV === "development" && isDriverPwaTestMode()))
       return jsonResponse({ error: "請求来源无效。" }, { status: 403 });
     if (request.headers.get("content-type")?.split(";")[0] !== "application/json")

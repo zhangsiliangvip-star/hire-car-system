@@ -3,6 +3,7 @@ import { jsonResponse } from "@/lib/api-response";
 import { isDriverPwaEnabled } from "@/lib/driver/test-runtime";
 import { noOrderAdvanceSummaryRowSchema } from "@/lib/driver/no-order-advances";
 import { getAuthenticatedProfile } from "@/lib/supabase/authorization";
+import { canViewAllRegions } from "@/lib/account-access";
 
 export async function GET(request: Request) {
   try {
@@ -17,8 +18,8 @@ export async function GET(request: Request) {
     if (!query.success || [...params.keys()].some(key => params.getAll(key).length !== 1)) {
       return jsonResponse({ error: "月份或地域无效。" }, { status: 400 });
     }
-    const targetRegion = query.data.region ?? (profile.role === "admin" ? null : profile.regionId);
-    if (profile.role !== "admin" && targetRegion !== profile.regionId) {
+    const targetRegion = query.data.region ?? (canViewAllRegions(profile.role) ? null : profile.regionId);
+    if (!canViewAllRegions(profile.role) && targetRegion !== profile.regionId) {
       return jsonResponse({ error: "无权读取其他地域的统计。" }, { status: 403 });
     }
     const { data, error } = await supabase.rpc("staff_no_order_advance_summary", {

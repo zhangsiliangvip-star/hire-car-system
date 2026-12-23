@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { jsonResponse } from "@/lib/api-response";
 import { getAuthenticatedProfile } from "@/lib/supabase/authorization";
+import { canManageBusiness } from "@/lib/account-access";
 
 const sloganSchema = z.object({ slogan: z.string().max(100) }).strict();
 
@@ -31,6 +32,7 @@ export async function POST(request: Request) {
   try {
     const identity = await authorize();
     if (identity.response) return identity.response;
+    if (!canManageBusiness(identity.profile.role) || identity.profile.role === "company") return jsonResponse({ error: "不能修改全体提示。" }, { status: 403 });
     if (request.headers.get("content-type")?.split(";")[0] !== "application/json")
       return jsonResponse({ error: "請使用JSON提交。" }, { status: 415 });
     let body: unknown;

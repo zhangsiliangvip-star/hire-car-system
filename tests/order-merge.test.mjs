@@ -14,7 +14,8 @@ function load(file, mocks = {}) {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
   }).outputText, {
     module: compiled, exports: compiled.exports,
-    require: name => Object.hasOwn(mocks, name) ? mocks[name] : require(name),
+    require: name => Object.hasOwn(mocks, name) ? mocks[name] :
+      name === "@/lib/account-access" ? load("lib/account-access.ts") : require(name),
     Request, Response, Headers, URL, console: { error() {} },
   });
   return compiled.exports;
@@ -152,7 +153,7 @@ function api({ profile = { role: "user", regionId }, error = null, data = target
   const calls = [];
   const route = load("app/api/orders/merge/route.ts", {
     "@/lib/api-response": load("lib/api-response.ts"),
-    "@/lib/supabase/authorization": { getAuthenticatedProfile: async () => ({
+    "@/lib/supabase/authorization": { canAccessCompanyOrder: async () => true, getAuthenticatedProfile: async () => ({
       profile, supabase: { rpc: async (name, args) => { calls.push({ name, args }); return { error, data }; } },
     }) },
     "@/lib/driver/assignment-action": { isDriverActionOrigin: req => req.headers.get("origin") === new URL(req.url).origin },

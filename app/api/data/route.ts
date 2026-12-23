@@ -5,6 +5,7 @@ import type { Database } from "@/lib/supabase/database.types";
 import { getAuthenticatedProfile } from "@/lib/supabase/authorization";
 import type {
   Company,
+  AccountProfile,
   BalanceExpenseItem,
   DriverWageItem,
   Driver,
@@ -23,6 +24,7 @@ import { isCompanySealDataUrl, MAX_SEAL_DATA_LENGTH } from "@/lib/company-seal";
 import { toLastOperation, type LastOperation } from "@/lib/audit";
 import { hasValidDriverPayment } from "@/lib/reservation-driver-payment";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { canManageBusiness, canManageCompanyFinances, canViewAllRegions, canViewCompanyFinances } from "@/lib/account-access";
 
 const idSchema = z.string().uuid();
 const dateSchema = z.iso.date();
@@ -761,6 +763,47 @@ const orderReceiptCleanupSchema = z.array(z.object({
 
 class OrderReceiptCleanupError extends Error {}
 
+async function companyMutationAllowed(
+  supabase: Awaited<ReturnType<typeof getAuthenticatedProfile>>["supabase"],
+  profile: AccountProfile, mutation: z.infer<typeof mutationSchema>,
+) {
+  if (profile.role !== "company") return true;
+  if (!profile.companyId || mutation.upsert.some(record => record.regionId !== profile.regionId)) return false;
+  if (mutation.collection === "orderSources") return mutation.upsert.length === 0 && mutation.deleteIds.length === 0;
+  const tables = { orders: "orders", drivers: "drivers", vehicles: "vehicles", companies: "companies",
+    vehicleMonthlyFinances: "vehicle_monthly_finances", balanceExpenseItems: "balance_expense_items",
+    driverWageItems: "driver_wage_items" } as const;
+  const table = tables[mutation.collection];
+  if (mutation.collection === "orders" && mutation.upsert.some(item => item.company !== profile.company)) return false;
+  if (mutation.collection === "drivers" && mutation.upsert.some(item => item.companyName !== profile.company)) return false;
+  if (mutation.collection === "vehicles" && mutation.upsert.some(item => item.ownerCompany !== profile.company)) return false;
+  if (mutation.collection === "companies" && mutation.upsert.some(item => item.id !== profile.companyId)) return false;
+  if (mutation.collection === "balanceExpenseItems" && mutation.upsert.some(item => item.companyName !== profile.company)) return false;
+  if (mutation.collection === "driverWageItems" && mutation.upsert.some(item => item.companyName !== profile.company)) return false;
+  if (mutation.collection === "vehicleMonthlyFinances") {
+    for (const item of mutation.upsert) {
+      const { data, error } = await supabase.from("vehicles").select("id").eq("id", item.vehicleId).maybeSingle();
+      if (error) throw error;
+      if (!data) return false;
+    }
+  }
+  const existing = mutation.collection === "orders"
+    ? mutation.upsert.filter(item => mutation.expectedVersions.some(version => version.id === item.id && version.exists)).map(item => item.id)
+    : mutation.upsert.map(item => item.id);
+  for (const id of [...new Set([...existing, ...mutation.deleteIds])]) {
+    const { data, error } = await supabase.from(table).select("id").eq("id", id).maybeSingle();
+    if (error) throw error;
+    if (!data && (mutation.deleteIds.includes(id) || mutation.collection === "orders" || mutation.collection === "companies")) return false;
+    if (!data && mutation.collection !== "orders" && mutation.collection !== "companies") {
+      // New business records are allowed, but an existing foreign ID must never be overwritten.
+      const { count, error: countError } = await createAdminClient().from(table).select("id", { count: "exact", head: true }).eq("id", id);
+      if (countError) throw countError;
+      if (count) return false;
+    }
+  }
+  return true;
+}
+
 function toSavedOperations(rows: SavedOperationRow[] | null): SavedOperation[] {
   return (rows ?? []).map((row) => ({
     id: row.id,
@@ -957,7 +1000,7 @@ export async function GET() {
     ]);
     let vehicleMonthlyFinances: Database["public"]["Tables"]["vehicle_monthly_finances"]["Row"][] = [];
     let vehicleMonthlyFinanceMigrationPending = false;
-    if (profile.role === "admin") {
+    if (canViewCompanyFinances(profile.role)) {
     try {
       vehicleMonthlyFinances = await readAllPages((from, to) =>
         supabase
@@ -987,7 +1030,7 @@ export async function GET() {
     }
     let balanceExpenseItems: Database["public"]["Tables"]["balance_expense_items"]["Row"][] = [];
     let balanceExpensesMigrationPending = false;
-    if (profile.role === "admin") {
+    if (canViewCompanyFinances(profile.role)) {
     try {
       balanceExpenseItems = await readAllPages((from, to) =>
         supabase
@@ -1017,7 +1060,7 @@ export async function GET() {
     }
     let driverWageItems: Database["public"]["Tables"]["driver_wage_items"]["Row"][] = [];
     let driverWageItemsMigrationPending = false;
-    if (profile.role === "admin") {
+    if (canViewCompanyFinances(profile.role)) {
       try {
         driverWageItems = await readAllPages((from, to) =>
           supabase
@@ -1078,6 +1121,8 @@ export async function POST(request: Request) {
     if (!profile) {
       return jsonResponse({ error: "請先登录。" }, { status: 401 });
     }
+    if (!canManageBusiness(profile.role))
+      return jsonResponse({ error: "访客账号只读，不能修改业务数据。" }, { status: 403 });
 
     let body: unknown;
     try {
@@ -1094,7 +1139,7 @@ export async function POST(request: Request) {
       return jsonResponse({ error: "提交的数据格式不正确。" }, { status: 400 });
     }
     if (
-      profile.role !== "admin" &&
+      !canManageCompanyFinances(profile.role) &&
       (parsed.data.collection === "vehicleMonthlyFinances" ||
         parsed.data.collection === "balanceExpenseItems" ||
         parsed.data.collection === "driverWageItems")
@@ -1112,11 +1157,13 @@ export async function POST(request: Request) {
     }
 
     if (
-      profile.role !== "admin" &&
+      !canViewAllRegions(profile.role) &&
       parsed.data.upsert.some((record) => record.regionId !== profile.regionId)
     ) {
       return jsonResponse({ error: "不能在其他地域新增或修改数据。" }, { status: 403 });
     }
+    if (!await companyMutationAllowed(supabase, profile, parsed.data))
+      return jsonResponse({ error: "只能修改所属公司在本地域的数据。" }, { status: 403 });
 
     const saved = await applyMutation(supabase, parsed.data);
     if (parsed.data.upsert.length) {

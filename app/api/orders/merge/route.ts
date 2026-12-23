@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { jsonResponse } from "@/lib/api-response";
-import { getAuthenticatedProfile } from "@/lib/supabase/authorization";
+import { canAccessCompanyOrder, getAuthenticatedProfile } from "@/lib/supabase/authorization";
+import { canManageBusiness } from "@/lib/account-access";
 import { isDriverActionOrigin } from "@/lib/driver/assignment-action";
 
 const operation = z.object({
@@ -15,6 +16,7 @@ export async function POST(request: Request) {
   try {
     const { supabase, profile } = await getAuthenticatedProfile();
     if (!profile) return jsonResponse({ error: "请先登录后台。" }, { status: 401 });
+    if (!canManageBusiness(profile.role)) return jsonResponse({ error: "访客账号只读。" }, { status: 403 });
     if (!isDriverActionOrigin(request, false))
       return jsonResponse({ error: "请求来源无效。" }, { status: 403 });
     if (request.headers.get("content-type")?.split(";")[0] !== "application/json")
@@ -27,6 +29,8 @@ export async function POST(request: Request) {
     const parsed = command.safeParse(body);
     if (!parsed.success) return jsonResponse({ error: "合并参数无效，请重新选择订单。" }, { status: 400 });
     const item = parsed.data;
+    if (!await canAccessCompanyOrder(supabase, profile, item.targetId) || !await canAccessCompanyOrder(supabase, profile, item.sourceId))
+      return jsonResponse({ error: "无权合并这些订单。" }, { status: 403 });
     const { data, error } = await supabase.rpc("merge_split_orders", {
       target_order: item.targetId, source_order: item.sourceId,
       target_version: item.targetVersion, source_version: item.sourceVersion,

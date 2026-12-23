@@ -30,7 +30,7 @@ export async function getAuthenticatedProfile() {
 
   const { data, error } = await supabase
     .from("profiles")
-    .select("id, email, full_name, company, position, region_id, role, email_confirmed")
+    .select("id, email, full_name, company, company_id, position, region_id, role, email_confirmed")
     .eq("id", user.id)
     .single();
 
@@ -43,6 +43,7 @@ export async function getAuthenticatedProfile() {
     email: data.email,
     fullName: data.full_name,
     company: data.company,
+    companyId: data.company_id,
     position: data.position,
     regionId: data.region_id,
     role: data.role,
@@ -50,4 +51,11 @@ export async function getAuthenticatedProfile() {
   };
 
   return { supabase, user, profile };
+}
+
+export async function canAccessCompanyOrder(supabase: Awaited<ReturnType<typeof createClient>>, profile: AccountProfile, orderId: string) {
+  if (profile.role !== "company") return true;
+  const { data, error } = await supabase.from("orders").select("id").eq("id", orderId).maybeSingle();
+  if (error) throw error;
+  return Boolean(data);
 }

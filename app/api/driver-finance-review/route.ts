@@ -10,7 +10,7 @@ export async function GET(request: Request) {
   try {
     if (!isDriverPwaEnabled()) return jsonResponse({ error: "测试功能未开放。" }, { status: 404 });
     const { supabase, profile } = await getAuthenticatedProfile();
-    if (profile?.role !== "admin") return jsonResponse({ error: "需要后台管理员。" }, { status: 403 });
+    if (profile?.role !== "admin" && profile?.role !== "guest") return jsonResponse({ error: "需要后台管理员。" }, { status: 403 });
     const query = z.object({ month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/) }).strict()
       .safeParse(Object.fromEntries(new URL(request.url).searchParams));
     if (!query.success) return jsonResponse({ error: "月份无效。" }, { status: 400 });

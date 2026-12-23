@@ -1,5 +1,5 @@
 import { jsonResponse } from "@/lib/api-response";
-import { getAuthenticatedProfile } from "@/lib/supabase/authorization";
+import { canAccessCompanyOrder, getAuthenticatedProfile } from "@/lib/supabase/authorization";
 import { orderDateRangePreviewSchema, orderDateRangeQuerySchema } from "@/lib/order-date-range";
 
 export async function GET(request: Request) {
@@ -12,6 +12,8 @@ export async function GET(request: Request) {
     if (!parsed.success || [...params.keys()].some(key => params.getAll(key).length !== 1))
       return jsonResponse({ error: "订单或日期范围无效。" }, { status: 400 });
     const { orderId, startDate, endDate } = parsed.data;
+    if (!await canAccessCompanyOrder(supabase, profile, orderId))
+      return jsonResponse({ error: "无权查看该订单。" }, { status: 403 });
     const { data, error } = await supabase.rpc("order_date_range_preview", {
       target_order: orderId, start_date: startDate, end_date: endDate,
     });

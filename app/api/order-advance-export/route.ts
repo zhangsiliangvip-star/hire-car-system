@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { jsonResponse } from "@/lib/api-response";
-import { getAuthenticatedProfile } from "@/lib/supabase/authorization";
+import { canAccessCompanyOrder, getAuthenticatedProfile } from "@/lib/supabase/authorization";
 import { isDriverPwaEnabled } from "@/lib/driver/test-runtime";
 import { orderAdvanceExportSchema } from "@/lib/driver/order-advance-export";
 
@@ -13,6 +13,8 @@ export async function GET(request: Request) {
     const id = z.uuid().safeParse(params.get("orderId"));
     if (!id.success || params.getAll("orderId").length !== 1 || [...params.keys()].some(key => key !== "orderId"))
       return jsonResponse({ error: "訂単无效。" }, { status: 400 });
+    if (!await canAccessCompanyOrder(supabase, profile, id.data))
+      return jsonResponse({ error: "无权查看该订单。" }, { status: 403 });
     const { data, error } = await supabase.rpc("staff_order_advance_export", { target_order: id.data });
     if (error) {
       console.error("Order advance export rejected.", { code: error.code });

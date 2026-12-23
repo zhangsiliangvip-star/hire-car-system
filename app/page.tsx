@@ -122,6 +122,8 @@ import { getEffectiveVehicleStatus, getJapanDate } from "@/lib/vehicle-complianc
 import { DriverLicenseDate, VehicleExpiryDate, VehicleOwnerLabel } from "@/components/vehicle-compliance";
 import { JapaneseEraDateInput } from "@/components/japanese-era-date-input";
 import { findDepartedDriver, findExpiredDriver, isDriverLicenseExpired as licenseExpired } from "@/lib/driver-license";
+import { accountRoleLabels, canManageBusiness, canManageCompanyFinances, canViewAllRegions, canViewCompanyFinances } from "@/lib/account-access";
+import { useGuestReadOnly } from "@/lib/use-guest-read-only";
 
 const DEFAULT_VEHICLE_NAME = "Alphard 01";
 const ALL_REGIONS_ID = "__all_regions__";
@@ -132,7 +134,8 @@ const TOKYO_REGION_ID = "60000000-0000-4000-8000-000000000001";
 const LOGIN_ACCOUNT_POSITIONS = ["役员", "操作", "会计"] as const;
 
 function getInitialActiveRegionId(profile: AccountProfile, regions: Region[]) {
-  if (profile.role !== "admin") return profile.regionId;
+  if (profile.role === "guest") return ALL_REGIONS_ID;
+  if (!canViewAllRegions(profile.role)) return profile.regionId;
   return regions.find((region) => region.id === profile.regionId)?.id
     ?? regions.find((region) => region.id === TOKYO_REGION_ID)?.id
     ?? regions[0]?.id
@@ -1279,6 +1282,7 @@ export default function Home() {
   const [accountError, setAccountError] = useState("");
   const [isLoadingAccounts, setIsLoadingAccounts] = useState(false);
   const [currentProfile, setCurrentProfile] = useState<AccountProfile | null>(null);
+  useGuestReadOnly(currentProfile?.role === "guest");
   const [regions, setRegions] = useState<Region[]>([]);
   const [activeRegionId, setActiveRegionId] = useState("");
   const [noOrderAdvanceSummary, setNoOrderAdvanceSummary] = useState<NoOrderAdvanceSummaryRow[]>([]);
@@ -1756,6 +1760,7 @@ export default function Home() {
     fullName: "",
     email: "",
     company: "",
+    companyId: "",
     position: "",
     regionId: "",
     role: "user" as LoginAccount["role"],
@@ -1884,6 +1889,10 @@ export default function Home() {
         replaceOrderSourceRecords(dashboard.orderSources);
         replaceCompanyRecords(dashboard.companies);
         setCurrentProfile(dashboard.profile);
+        if (dashboard.profile.role === "company") {
+          setBalanceCompanyFilter(dashboard.profile.company);
+          setDriverFinanceCompanyFilter(dashboard.profile.company);
+        }
         setRegions(dashboard.regions);
         setActiveRegionId(getInitialActiveRegionId(dashboard.profile, dashboard.regions));
         setIsDataReady(true);
@@ -2712,7 +2721,7 @@ export default function Home() {
   );
   function addDriverWageItemDraft() {
     if (driverWageItemsMigrationPending) return;
-    if (currentProfile?.role !== "admin") {
+    if (!currentProfile || !canManageCompanyFinances(currentProfile.role)) {
       alert("仅管理员可以管理運転士工資手動项目。");
       return;
     }
@@ -2730,7 +2739,7 @@ export default function Home() {
   }
   function saveDriverWageItems() {
     if (driverWageItemsMigrationPending) return;
-    if (currentProfile?.role !== "admin" || !requireSpecificRegionForNewData()) return;
+    if (!currentProfile || !canManageCompanyFinances(currentProfile.role) || !requireSpecificRegionForNewData()) return;
     if (!selectedDriverFinanceDriver) {
       alert("請先選択一位運転士。");
       return;
@@ -3442,7 +3451,8 @@ export default function Home() {
     const fullName = loginAccountForm.fullName.trim();
     const email = loginAccountForm.email.trim().toLowerCase();
     const position = loginAccountForm.position.trim();
-    if (!fullName || !email || !loginAccountForm.company || !position || !loginAccountForm.regionId) {
+    if (!fullName || !email || !loginAccountForm.company || !position || !loginAccountForm.regionId ||
+      !allCompanyRecords.some(company => company.id === loginAccountForm.companyId && company.regionId === loginAccountForm.regionId && company.name === loginAccountForm.company)) {
       alert("請填写用户姓名、邮箱、所属会社、职位和地域。");
       return;
     }
@@ -3462,6 +3472,7 @@ export default function Home() {
                 email,
                 fullName,
                 company: loginAccountForm.company,
+                companyId: loginAccountForm.companyId,
                 position,
                 regionId: loginAccountForm.regionId,
                 role: loginAccountForm.role,
@@ -3471,6 +3482,7 @@ export default function Home() {
                 userId: editingLoginAccountId,
                 fullName,
                 company: loginAccountForm.company,
+                companyId: loginAccountForm.companyId,
                 position,
                 regionId: loginAccountForm.regionId,
                 role: loginAccountForm.role,
@@ -3499,6 +3511,7 @@ export default function Home() {
       fullName: "",
       email: "",
       company: "",
+      companyId: "",
       position: "",
       regionId: getRegionForNewRecords() ?? regions.find((region) => region.id === TOKYO_REGION_ID)?.id ?? regions[0]?.id ?? "",
       role: "user",
@@ -3526,6 +3539,8 @@ export default function Home() {
       fullName: account?.fullName ?? "",
       email: account?.email ?? "",
       company: account?.company ?? "",
+      companyId: account?.companyId ?? (account ? allCompanyRecords.find(company =>
+        company.regionId === account.regionId && company.name === account.company)?.id ?? "" : ""),
       position: account?.position ?? "",
       regionId: account?.regionId ?? getRegionForNewRecords() ?? regions.find((region) => region.id === TOKYO_REGION_ID)?.id ?? regions[0]?.id ?? "",
       role: account?.role ?? "user",
@@ -5637,8 +5652,11 @@ export default function Home() {
       alert("請求書状態保存失败，請检查页面顶部的保存错误并重新载入核对。");
     }
   }
-  const canViewVehicleAndBalanceReports =
-      currentProfile.role === "admin";
+  const canViewVehicleAndBalanceReports = canViewCompanyFinances(currentProfile.role);
+  const canManageVehicleAndBalanceReports = canManageCompanyFinances(currentProfile.role);
+  const isCompanyAccount = currentProfile.role === "company";
+  const isGuest = currentProfile.role === "guest";
+  const accountCompanyOptions = allCompanyRecords.filter(company => company.regionId === loginAccountForm.regionId);
   const invoiceStatusDialogOrder = invoiceStatusDialog
     ? orders.find((order) => order.id === invoiceStatusDialog.orderId) ?? null
     : null;
@@ -5680,7 +5698,7 @@ export default function Home() {
   );
 
   return (
-    <main className={`dashboard min-h-screen bg-gray-100 text-gray-900${activeView === "calendar" ? " mobile-calendar-view" : ""}`}>
+    <main data-read-only={isGuest || undefined} className={`dashboard min-h-screen bg-gray-100 text-gray-900${activeView === "calendar" ? " mobile-calendar-view" : ""}`}>
       {dialogSaving && <div role="status" aria-live="polite" aria-busy="true"
         className="fixed inset-0 z-[200] flex items-center justify-center bg-black/40">
         <p className="rounded-lg bg-white px-6 py-4 font-semibold shadow-xl">正在保存，請稍候…</p>
@@ -5693,7 +5711,7 @@ export default function Home() {
         </div>
 
         <div className="dashboard-actions flex flex-wrap items-center gap-2 sm:gap-3">
-          {currentProfile.role === "admin" && (
+          {canViewAllRegions(currentProfile.role) && (
             <label className="calendar-region-selector flex items-center gap-2 text-sm font-medium">
               <span>地域</span>
               <select
@@ -5786,7 +5804,7 @@ export default function Home() {
           <div className="hidden text-right text-xs sm:block">
             <p className="font-semibold">{currentProfile.fullName.trim() || "未填写姓名"}</p>
             <p className="text-slate-300">
-              {currentProfile.role === "admin" ? "管理员" : "普通用户"} · {regionNameById.get(currentProfile.regionId) ?? "未知地域"}
+              {accountRoleLabels[currentProfile.role]} · {isGuest ? "全部地域" : regionNameById.get(currentProfile.regionId) ?? "未知地域"}
             </p>
           </div>
           <button
@@ -5796,21 +5814,21 @@ export default function Home() {
           >
             退出
           </button>
-          <button
+          {canManageBusiness(currentProfile.role) && <button
             type="button"
             onClick={openBatchOrderImport}
             disabled={activeRegionId === ALL_REGIONS_ID || availableVehicleRecords.length === 0}
             className="rounded-lg border border-blue-300 px-4 py-1 text-sm font-bold text-blue-100 hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
           >
             批量导入
-          </button>
-          <button
+          </button>}
+          {canManageBusiness(currentProfile.role) && <button
             onClick={() => openNewOrder(availableVehicleRecords[0], toDateKey(calendarCenterDate))}
             disabled={activeRegionId === ALL_REGIONS_ID || availableVehicleRecords.length === 0}
             className="rounded-lg bg-blue-600 px-5 py-1 font-bold hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
           >
             ＋ 新建訂単
-          </button>
+          </button>}
         </div>
       </header>
 
@@ -5893,10 +5911,10 @@ export default function Home() {
                 heading: "text-amber-700",
                 items: [
                   { id: "orderFinance", label: "経理統計", icon: "finance" },
-                  ...(currentProfile.role === "admin"
+                  ...(currentProfile.role === "admin" || currentProfile.role === "guest"
                     ? [{ id: "advanceReview" as const, label: "立替审核", icon: "audit" }]
                     : []),
-                  ...(currentProfile.role === "admin"
+                  ...(currentProfile.role === "admin" || currentProfile.role === "guest"
                     ? [{ id: "noOrderAdvances" as const, label: "无订单立替", icon: "audit" }]
                     : []),
                   { id: "driverFinance", label: "給料統計", icon: "salary" },
@@ -5904,7 +5922,7 @@ export default function Home() {
                   ...(canViewVehicleAndBalanceReports
                     ? [
                         { id: "vehicleFinance" as const, label: "車両統計", icon: "vehicleFinance" },
-                        { id: "balance" as const, label: "收支平衡", icon: "balance" },
+                        { id: "balance" as const, label: currentProfile.role === "company" ? "本公司收支明细" : "收支平衡", icon: "balance" },
                       ]
                     : []),
                 ],
@@ -5967,11 +5985,11 @@ export default function Home() {
             <AdvanceReviewHistory key={activeRegionId} initialMonth={financeMonth}
               regionId={activeRegionId === ALL_REGIONS_ID ? "" : activeRegionId} />
           )}
-          {activeView === "advanceReview" && currentProfile.role === "admin" && (
+          {activeView === "advanceReview" && (currentProfile.role === "admin" || currentProfile.role === "guest") && (
             <FinanceSummaryPanel title="立替审核" month={financeMonth} onMonthChange={setFinanceMonth}
               description="按申報服务月份查看当前地域的待审核立替、燃油及超時；点击日期可查看訂単财务。">
               <OrderFinanceReviewProvider key={`${financeMonth}-${activeRegionId}`} month={financeMonth}
-                enabled blocked={pendingSaveCount > 0 || Boolean(persistenceError)}
+                  enabled blocked={currentProfile.role === "guest" || pendingSaveCount > 0 || Boolean(persistenceError)}
                 onApproved={refreshApprovedOrderFinance}>
                 <OrderFinanceReviewList orders={orders} onOpenOrder={(orderId, date) => {
                   const order = orders.find(item => item.id === orderId);
@@ -6006,7 +6024,7 @@ export default function Home() {
                 </button>
               </div>
               <p className="account-access-notice mb-4 rounded border border-blue-200 bg-blue-50 p-3 text-sm text-blue-900">
-                账号由管理员直接创建并设置初始密码，无需邮件邀請。普通用户只能管理所属地域的数据；管理员可以查看并管理全部地域。
+                账号由管理员直接创建并设置初始密码，无需邮件邀請。公司账号绑定一个地域和公司；访客可查看全部业务但不能修改。
               </p>
               {!showLoginAccountForm && accountMessage && <p role="status" className="mb-4 rounded border border-green-200 bg-green-50 p-3 text-sm text-green-800">{accountMessage}</p>}
               {!showLoginAccountForm && accountError && (
@@ -6045,10 +6063,29 @@ export default function Home() {
                     <input required type="email" autoComplete="email" disabled={editingLoginAccountId !== null} value={loginAccountForm.email} onChange={(event) => setLoginAccountForm((current) => ({ ...current, email: event.target.value }))} className="mt-1 w-full rounded border p-2 disabled:bg-gray-100" />
                   </label>
                   <label className="text-sm font-medium">
+                    管理地域
+                    <select required value={loginAccountForm.regionId} onChange={(event) => {
+                      const regionId = event.target.value;
+                      setLoginAccountForm(current => ({
+                        ...current, regionId,
+                        company: allCompanyRecords.some(company => company.id === current.companyId && company.regionId === regionId) ? current.company : "",
+                        companyId: allCompanyRecords.some(company => company.id === current.companyId && company.regionId === regionId) ? current.companyId : "",
+                      }));
+                    }} className="mt-1 w-full rounded border bg-white p-2">
+                      <option value="">選択地域</option>
+                      {regions.map((region) => <option key={region.id} value={region.id}>{region.name}</option>)}
+                    </select>
+                  </label>
+                  <label className="text-sm font-medium">
                     所属会社
-                    <select required value={loginAccountForm.company} onChange={(event) => setLoginAccountForm((current) => ({ ...current, company: event.target.value }))} className="mt-1 w-full rounded border bg-white p-2">
+                    <select required value={loginAccountForm.companyId} onChange={(event) => {
+                      const company = accountCompanyOptions.find(item => item.id === event.target.value);
+                      setLoginAccountForm(current => ({ ...current, company: company?.name ?? "", companyId: company?.id ?? "" }));
+                    }} className="mt-1 w-full rounded border bg-white p-2">
                       <option value="">選択会社</option>
-                      {[...new Set(allCompanyRecords.map((company) => company.name))].map((company) => <option key={company} value={company}>{company}</option>)}
+                      {loginAccountForm.company && !accountCompanyOptions.some(company => company.id === loginAccountForm.companyId) &&
+                        <option value={loginAccountForm.companyId || "invalid-company"} disabled>{loginAccountForm.company}（不属于所选地域）</option>}
+                      {accountCompanyOptions.map(company => <option key={company.id} value={company.id}>{company.name}</option>)}
                     </select>
                   </label>
                   <label className="text-sm font-medium">
@@ -6077,13 +6114,6 @@ export default function Home() {
                     </select>
                   </label>
                   <label className="text-sm font-medium">
-                    管理地域
-                    <select required value={loginAccountForm.regionId} onChange={(event) => setLoginAccountForm((current) => ({ ...current, regionId: event.target.value }))} className="mt-1 w-full rounded border bg-white p-2">
-                      <option value="">選択地域</option>
-                      {regions.map((region) => <option key={region.id} value={region.id}>{region.name}</option>)}
-                    </select>
-                  </label>
-                  <label className="text-sm font-medium">
                     角色
                     <select
                       value={loginAccountForm.role}
@@ -6093,13 +6123,12 @@ export default function Home() {
                         setAccountPasswordConfirmation("");
                         setLoginAccountForm((current) => ({
                           ...current,
-                          role: event.target.value === "admin" ? "admin" : "user",
+                          role: Object.hasOwn(accountRoleLabels, event.target.value) ? event.target.value as LoginAccount["role"] : "user",
                         }));
                       }}
                       className="mt-1 w-full rounded border bg-white p-2 disabled:bg-gray-100"
                     >
-                      <option value="user">普通用户</option>
-                      <option value="admin">管理员</option>
+                      {Object.entries(accountRoleLabels).map(([role, label]) => <option key={role} value={role}>{label}</option>)}
                     </select>
                   </label>
                     <div className="account-password-panel rounded border bg-slate-50 p-3 sm:col-span-2 xl:col-span-3">
@@ -6193,7 +6222,7 @@ export default function Home() {
                           <span className={`inline-flex min-h-7 items-center justify-center rounded-full px-3 text-xs font-medium ${account.role === "admin"
                             ? "bg-blue-50 text-blue-700 ring-1 ring-inset ring-blue-200"
                             : "bg-slate-100 text-slate-600 ring-1 ring-inset ring-slate-200"}`}>
-                            {account.role === "admin" ? "管理员" : "普通用户"}
+                            {accountRoleLabels[account.role]}
                           </span>
                         </td>
                         <td className="px-4 py-3">
@@ -6646,7 +6675,7 @@ export default function Home() {
                     onClick={addDriverWageItemDraft}
                     disabled={
                       driverWageItemsMigrationPending ||
-                      currentProfile?.role !== "admin" ||
+                      !currentProfile || !canManageCompanyFinances(currentProfile.role) ||
                       !selectedDriverFinanceDriver ||
                       activeRegionId === ALL_REGIONS_ID
                     }
@@ -6795,7 +6824,7 @@ export default function Home() {
                           onClick={saveDriverWageItems}
                           disabled={
                             driverWageItemsMigrationPending ||
-                            currentProfile?.role !== "admin" ||
+                            !currentProfile || !canManageCompanyFinances(currentProfile.role) ||
                             activeRegionId === ALL_REGIONS_ID
                           }
                           className="rounded bg-blue-700 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-800 disabled:cursor-not-allowed disabled:opacity-50"
@@ -6822,10 +6851,10 @@ export default function Home() {
             rows={allDriverPaymentDetails}
             manualItems={driverWageItems} drivers={driverRecords} companies={companyRecords}
             dataLoading={noOrderAdvanceSummaryLoading} dataError={noOrderAdvanceSummaryError}
-            canEdit={currentProfile.role === "admin" && !driverWageItemsMigrationPending}
+            canEdit={canManageCompanyFinances(currentProfile.role) && !driverWageItemsMigrationPending}
             pendingSave={pendingSaveCount > 0 || Boolean(persistenceError)}
             onSaveItem={async item => {
-              if (currentProfile.role !== "admin" || driverWageItemsMigrationPending ||
+              if (!canManageCompanyFinances(currentProfile.role) || driverWageItemsMigrationPending ||
                 !requireSpecificRegionForNewData() || item.regionId !== activeRegionId) {
                 throw new Error("无权保存当前地域的手動项目。");
               }
@@ -6851,13 +6880,14 @@ export default function Home() {
               return confirmed;
             }}
             onDeleteItem={item => {
-              if (currentProfile.role !== "admin") { alert("仅管理员可以削除手動项目。"); return; }
+              if (!canManageCompanyFinances(currentProfile.role)) { alert("无权削除手動项目。"); return; }
               deleteDriverWageItem(item);
             }} />}
 
-          {activeView === "noOrderAdvances" && currentProfile.role === "admin" &&
+          {activeView === "noOrderAdvances" && (currentProfile.role === "admin" || currentProfile.role === "guest") &&
             <NoOrderAdvanceAdmin
               key={activeRegionId}
+              readOnly={currentProfile.role === "guest"}
               month={financeMonth}
               onMonthChange={setFinanceMonth}
               regionId={activeRegionId === ALL_REGIONS_ID ? null : activeRegionId}
@@ -7092,6 +7122,7 @@ export default function Home() {
                       <button
                         type="button"
                         onClick={saveVehicleMonthlyFinance}
+                        disabled={!canManageVehicleAndBalanceReports}
                         className="rounded-lg bg-blue-700 px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-blue-800"
                       >
                         保存月度費用与里程
@@ -7257,7 +7288,7 @@ export default function Home() {
           {activeView === "balance" && canViewVehicleAndBalanceReports && (
             <div className="p-4 md:p-6">
               <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-                <h2 className="text-lg font-bold">收支平衡</h2>
+                <h2 className="text-lg font-bold">{isCompanyAccount ? "本公司收支明细" : "收支平衡"}</h2>
                 <div className="flex flex-wrap items-center gap-3">
                   <button
                     type="button"
@@ -7288,9 +7319,10 @@ export default function Home() {
                     <select
                       value={balanceCompanyFilter}
                       onChange={(event) => setBalanceCompanyFilter(event.target.value)}
+                      disabled={isCompanyAccount}
                       className="rounded border bg-white px-3 py-2 text-sm text-gray-900"
                     >
-                      <option value="">全部会社</option>
+                      {!isCompanyAccount && <option value="">全部会社</option>}
                       {balanceCompanyOptions.map((companyName) => (
                         <option key={companyName} value={companyName}>
                           {companyName}
@@ -7436,13 +7468,13 @@ export default function Home() {
                           value={balanceExpenseNameDraft[kind]}
                           onChange={(event) => setBalanceExpenseNameDraft((drafts) => ({ ...drafts, [kind]: event.target.value }))}
                           placeholder={kind === "income" ? "例如：停車场收入" : "例如：办公用品"}
-                          disabled={balanceExpensesMigrationPending}
+                          disabled={balanceExpensesMigrationPending || !canManageVehicleAndBalanceReports}
                           className="mt-1 block w-52 rounded border bg-white px-3 py-2"
                         />
                       </label>
                       <button
                         type="submit"
-                        disabled={balanceExpensesMigrationPending}
+                        disabled={balanceExpensesMigrationPending || !canManageVehicleAndBalanceReports}
                         className="rounded border px-3 py-2 text-sm font-semibold hover:bg-white disabled:cursor-not-allowed disabled:opacity-50"
                       >
                         添加项目
@@ -7520,7 +7552,7 @@ export default function Home() {
                                 <button
                                   type="button"
                                   onClick={() => deleteBalanceExpenseItem(item)}
-                                  disabled={balanceExpensesMigrationPending}
+                                  disabled={balanceExpensesMigrationPending || !canManageVehicleAndBalanceReports}
                                   className="table-action-button table-action-button--delete disabled:cursor-not-allowed"
                                 >
                                   削除
@@ -7559,7 +7591,7 @@ export default function Home() {
                       <button
                         type="button"
                         onClick={() => saveBalanceExpenseAmounts(kind)}
-                        disabled={balanceExpensesMigrationPending}
+                        disabled={balanceExpensesMigrationPending || !canManageVehicleAndBalanceReports}
                         className="rounded bg-blue-700 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-800 disabled:cursor-not-allowed disabled:opacity-50"
                       >
                         保存本月{label}金額

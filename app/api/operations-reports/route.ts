@@ -4,6 +4,7 @@ import { isDriverPwaEnabled, isDriverPwaTestMode } from "@/lib/driver/test-runti
 import { reportTimeErrors } from "@/lib/driver/reports";
 import { isDriverActionOrigin } from "@/lib/driver/assignment-action";
 import { operationCommandSchema, operationDataSchema, operationQuerySchema, operationResultSchema } from "@/lib/operations-reports";
+import { canManageBusiness } from "@/lib/account-access";
 
 export async function GET(request: Request) {
   try {
@@ -34,6 +35,7 @@ export async function POST(request: Request) {
     if (!isDriverPwaEnabled()) return jsonResponse({ error: "運行日報尚未启用。" }, { status: 403 });
     const { supabase, profile } = await getAuthenticatedProfile();
     if (!profile) return jsonResponse({ error: "需要后台账号。" }, { status: 403 });
+    if (!canManageBusiness(profile.role)) return jsonResponse({ error: "访客账号只读。" }, { status: 403 });
     if (new URL(request.url).search) return jsonResponse({ error: "不支持查询参数。" }, { status: 400 });
     if (!isDriverActionOrigin(request, process.env.NODE_ENV === "development" && isDriverPwaTestMode()))
       return jsonResponse({ error: "請求来源无效。" }, { status: 403 });

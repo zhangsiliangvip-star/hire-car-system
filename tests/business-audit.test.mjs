@@ -22,6 +22,7 @@ function load(relative, mocks = {}, globals = {}) {
   vm.runInNewContext(output, {
     exports: compiledModule.exports, module: compiledModule,
     require: (name) => Object.hasOwn(mocks, name) ? mocks[name] :
+      name === "@/lib/account-access" ? load("lib\\account-access.ts") :
       name === "@/lib/reservation-driver-payment" ? load("lib\\reservation-driver-payment.ts") :
       name === "@/lib/order-drivers" ? load("lib\\order-drivers.ts") :
       name === "@/lib/driver-selection" ? load("lib\\driver-selection.ts") :
@@ -2858,6 +2859,8 @@ test("administrator password creation and reset enforce roles, validation and ex
       },
     } },
     from(name) {
+      if (name === "companies") return { select() { return this; }, eq() { return this; },
+        async maybeSingle() { return { data: { id: "70000000-0000-4000-8000-000000000009", name: "Company", region_id: region }, error: null }; } };
       assert.equal(name, "profiles");
       let updating = false;
       return {
@@ -2961,7 +2964,7 @@ test("administrator password creation and reset enforce roles, validation and ex
   assert.ok(page.includes('method: "PUT"'));
   assert.ok(page.includes('type="password" autoComplete="new-password"'));
   assert.ok(page.includes("accountPassword !== accountPasswordConfirmation"));
-  const passwordFields = page.slice(page.indexOf('<option value="admin">管理员</option>'), page.indexOf("设置新密码\n"));
+  const passwordFields = page.slice(page.indexOf("Object.entries(accountRoleLabels)"), page.indexOf("设置新密码\n"));
   assert.ok(passwordFields.includes('autoComplete="new-password"'));
   assert.doesNotMatch(passwordFields, /loginAccountForm\.role === "user"|loginAccounts\.find/);
   assert.ok(!fs.readFileSync(path.join(root, "app\\api\\admin\\accounts\\route.ts"), "utf8").includes("inviteUserByEmail"));
@@ -2977,6 +2980,8 @@ test("account creation distinguishes rate limits, existing users and database fa
     "@/lib/supabase/admin": {
       createAdminClient: () => ({
         auth: { admin: { createUser: async () => ({ data: { user: null }, error: creationError }) } },
+        from: () => ({ select() { return this; }, eq() { return this; },
+          async maybeSingle() { return { data: { id: "70000000-0000-4000-8000-000000000009", name: "Company", region_id: region }, error: null }; } }),
       }),
     },
     "@/lib/api-response": { jsonResponse: (body, init) => Response.json(body, init) },
