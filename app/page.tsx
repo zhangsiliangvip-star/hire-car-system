@@ -122,6 +122,8 @@ import { getEffectiveVehicleStatus, getJapanDate } from "@/lib/vehicle-complianc
 import { DriverLicenseDate, VehicleExpiryDate, VehicleOwnerLabel } from "@/components/vehicle-compliance";
 import { JapaneseEraDateInput } from "@/components/japanese-era-date-input";
 import { findDepartedDriver, findExpiredDriver, isDriverLicenseExpired as licenseExpired } from "@/lib/driver-license";
+import { calendarFinanceDate } from "@/lib/calendar-finance";
+import { useCalendarSticky } from "@/lib/use-calendar-sticky";
 import { accountRoleLabels, canManageBusiness, canManageCompanyFinances, canViewAllRegions, canViewCompanyFinances } from "@/lib/account-access";
 import { useGuestReadOnly } from "@/lib/use-guest-read-only";
 
@@ -1539,6 +1541,7 @@ export default function Home() {
   const [accountingAssignee, setAccountingAssignee] = useState("");
   const [accountingFinanceNote, setAccountingFinanceNote] = useState("");
   const [activeView, setActiveView] = useState<ActiveView>("calendar");
+  useCalendarSticky(activeView === "calendar");
   const [reservationStickyControlsHeight, setReservationStickyControlsHeight] = useState(0);
   const reservationStickyControlsRef = useRef<HTMLDivElement>(null);
   const reservationTableHeaderRef = useRef<HTMLTableElement>(null);
@@ -8474,8 +8477,19 @@ export default function Home() {
                         })}
                       </div>
 
-                      {!isCompactCalendar && (
-                        <div className="absolute right-2 top-0 z-20 flex gap-1">
+                      <div className="calendar-order-actions absolute right-1 top-0 z-20 flex gap-1">
+                        <button type="button" aria-label={`财务统计：${order.customer}`} title="财务统计"
+                          className="calendar-finance-button inline-flex items-center justify-center rounded border border-emerald-300 bg-white px-1 font-bold text-emerald-700 hover:bg-emerald-50"
+                          onClick={event => {
+                            event.stopPropagation();
+                            const card = event.currentTarget.closest<HTMLElement>(".calendar-order-card");
+                            const bounds = card?.getBoundingClientRect();
+                            const index = bounds && bounds.width > 0 && event.detail > 0
+                              ? Math.max(0, Math.min(barDates.length - 1, Math.floor((event.clientX - bounds.left) / bounds.width * barDates.length)))
+                              : -1;
+                            openAccounting(order, calendarFinanceDate(order.date, order.endDate, barDates[index]?.date));
+                          }}>¥</button>
+                        {!isCompactCalendar && <>
                         {isSplittable && (
                         <button
                           type="button"
@@ -8502,8 +8516,8 @@ export default function Home() {
                           className="inline-flex h-[18px] items-center rounded border border-slate-300 bg-white/90 px-2 py-0 text-[10px] font-semibold leading-4 text-slate-700 hover:bg-white">
                           合并
                         </button>}
-                        </div>
-                      )}
+                        </>}
+                      </div>
 
                       {isSelectingSplit && selectedStartDate && selectedEndDate && (
                         <div
@@ -8539,7 +8553,8 @@ export default function Home() {
                           className="calendar-card-content absolute flex flex-col items-center justify-center break-all px-1 text-center text-xs leading-4"
                           style={{ left: `${segment.start / barDates.length * 100}%`,
                             width: `${(segment.end - segment.start) / barDates.length * 100}%`,
-                            top: (cardHeight / 2 - 4) * calendarScale, transform: "translateY(-50%)" }}
+                            top: (cardHeight / 2 - 4) * calendarScale, transform: "translateY(-50%)",
+                            paddingTop: 22 * calendarScale }}
                         >
                           <div className="grid w-full min-w-0"
                             style={{ gridTemplateColumns: `repeat(${segment.end - segment.start}, minmax(0, 1fr))` }}>

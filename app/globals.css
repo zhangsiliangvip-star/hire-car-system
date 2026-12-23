@@ -1676,6 +1676,70 @@ input[type="number"]::-webkit-outer-spin-button {
   scrollbar-width: none;
 }
 
+.dashboard:has(.calendar-scroll) .dashboard-header {
+  position: sticky;
+  top: 0;
+  z-index: 50;
+}
+
+.calendar-order-actions {
+  max-width: calc(100% - 8px);
+}
+
+.calendar-finance-button {
+  min-width: 20px;
+  height: 18px;
+  line-height: 1;
+  font-size: 12px;
+}
+
+.calendar-vehicle-filters {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+}
+
+@media (min-width: 640px) {
+  .dashboard:has(.calendar-scroll) .dashboard-layout { align-items: flex-start; }
+  .dashboard:has(.calendar-scroll) .dashboard-sidebar {
+    position: sticky;
+    top: var(--calendar-header-height, 62px);
+  }
+
+  .dashboard:has(.calendar-scroll) .calendar-toolbar {
+    position: sticky;
+    top: var(--calendar-header-height, 62px);
+    z-index: 40;
+  }
+
+  .dashboard:has(.calendar-scroll) .calendar-vehicle-filters {
+    top: calc(var(--calendar-header-height, 62px) + var(--calendar-toolbar-height, 42px));
+  }
+
+  .dashboard:has(.calendar-scroll) .calendar-scroll {
+    overflow: visible;
+    max-height: none;
+  }
+
+  .dashboard:has(.calendar-scroll) .calendar-date-header {
+    top: calc(var(--calendar-header-height, 62px) + var(--calendar-toolbar-height, 42px) + var(--calendar-filters-height, 42px));
+    z-index: 25;
+  }
+}
+
+@media (max-width: 639px), (hover: none) and (pointer: coarse) {
+  .mobile-calendar-view .calendar-finance-button {
+    min-width: 24px;
+    height: 22px;
+    font-size: 14px;
+  }
+
+  .mobile-calendar-view .calendar-date-header {
+    top: 0;
+    z-index: 25;
+  }
+}
+
 .calendar-scroll::-webkit-scrollbar {
   display: none;
 }
