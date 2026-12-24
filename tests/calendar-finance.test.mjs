@@ -20,14 +20,17 @@ test("calendar finance opens the selected date only when it belongs to the order
   assert.equal(calendarFinanceDate("2026-01-10", "", undefined), undefined);
 });
 
-test("every calendar card has an independent finance action that stops card editing and dragging", () => {
+test("desktop calendar cards have an independent finance action that stops card editing and dragging", () => {
   const actions = page.slice(page.indexOf('className="calendar-order-actions'), page.indexOf("{isSelectingSplit && selectedStartDate"));
+  assert.match(page, /!\s*isCompactCalendar && <div className="calendar-order-actions/);
   assert.match(actions, /aria-label=\{`财务统计：\$\{order.customer\}`\}/);
   assert.match(actions, /title="财务统计"/);
   assert.match(actions, /event.stopPropagation\(\)/);
   assert.match(actions, /openAccounting\(order, calendarFinanceDate/);
   assert.match(page, /if \(\(event.target as HTMLElement\)\.closest\("button"\)\)/);
   assert.match(css, /\.calendar-finance-button/);
+  assert.doesNotMatch(css, /\.mobile-calendar-view \.calendar-finance-button/);
+  assert.doesNotMatch(page, /paddingTop: 22 \* calendarScale/);
 });
 
 test("desktop calendar keeps header controls and date row sticky while mobile keeps its internal date row sticky", () => {
