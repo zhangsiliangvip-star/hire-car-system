@@ -8477,7 +8477,7 @@ export default function Home() {
                         })}
                       </div>
 
-                      <div className="calendar-order-actions absolute right-1 top-0 z-20 flex gap-1">
+                      {!isCompactCalendar && <div className="calendar-order-actions absolute right-1 top-0 z-20 flex gap-1">
                         <button type="button" aria-label={`财务统计：${order.customer}`} title="财务统计"
                           className="calendar-finance-button inline-flex items-center justify-center rounded border border-emerald-300 bg-white px-1 font-bold text-emerald-700 hover:bg-emerald-50"
                           onClick={event => {
@@ -8489,7 +8489,6 @@ export default function Home() {
                               : -1;
                             openAccounting(order, calendarFinanceDate(order.date, order.endDate, barDates[index]?.date));
                           }}>¥</button>
-                        {!isCompactCalendar && <>
                         {isSplittable && (
                         <button
                           type="button"
@@ -8516,8 +8515,7 @@ export default function Home() {
                           className="inline-flex h-[18px] items-center rounded border border-slate-300 bg-white/90 px-2 py-0 text-[10px] font-semibold leading-4 text-slate-700 hover:bg-white">
                           合并
                         </button>}
-                        </>}
-                      </div>
+                      </div>}
 
                       {isSelectingSplit && selectedStartDate && selectedEndDate && (
                         <div
@@ -8553,8 +8551,7 @@ export default function Home() {
                           className="calendar-card-content absolute flex flex-col items-center justify-center break-all px-1 text-center text-xs leading-4"
                           style={{ left: `${segment.start / barDates.length * 100}%`,
                             width: `${(segment.end - segment.start) / barDates.length * 100}%`,
-                            top: (cardHeight / 2 - 4) * calendarScale, transform: "translateY(-50%)",
-                            paddingTop: 22 * calendarScale }}
+                            top: (cardHeight / 2 - 4) * calendarScale, transform: "translateY(-50%)" }}
                         >
                           <div className="grid w-full min-w-0"
                             style={{ gridTemplateColumns: `repeat(${segment.end - segment.start}, minmax(0, 1fr))` }}>

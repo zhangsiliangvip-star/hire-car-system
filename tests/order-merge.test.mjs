@@ -57,9 +57,9 @@ test("calendar only renders merge for orders with matching adjacent candidates a
   const page = read("app/page.tsx");
   const start = page.indexOf("const mergeableOrderIds =");
   const declaration = page.slice(start, page.indexOf("const mergeTarget =", start));
-  const actionStart = page.indexOf("{!isCompactCalendar && <>", page.indexOf('className={`calendar-order-card'));
-  const actionEnd = page.indexOf("</>}", actionStart) + "</>}".length;
-  const expression = page.slice(actionStart, actionEnd).trim().slice(1, -1);
+  const actionStart = page.indexOf("{isSplittable && (", page.indexOf('className="calendar-order-actions'));
+  const actionEnd = page.indexOf("{isSelectingSplit && selectedStartDate && selectedEndDate && (", actionStart);
+  const expression = `<>${page.slice(actionStart, actionEnd).trim().replace(/\s*<\/div>}\s*$/, "")}</>`;
   const isolated = { ...first, id: "isolated", customer: "different" };
   for (const orders of [[first], [first, second, isolated], [first, { ...second, date: "2026-11-04" }],
     [{ ...first, splitGroupId: null }, { ...second, splitGroupId: null }],

@@ -18,7 +18,7 @@ An environment-variable change alone does not redeploy Vercel. If the dashboard 
 
 ## Vehicle expiry dates
 
-Calendar order cards have a `¥` action for the existing order finance dialog. The action is separate from editing or dragging the order and is available on desktop and mobile. Desktop calendar controls and date headings stay visible while scrolling; mobile keeps its date headings visible within the calendar scroller. No database migration is required.
+Desktop calendar order cards have a `¥` action for the existing order finance dialog. The action is separate from editing or dragging the order and is hidden on mobile; existing mobile finance access is unchanged. Desktop calendar controls and date headings stay visible while scrolling; mobile keeps its date headings visible within the calendar scroller. No database migration is required.
 
 Vehicle inspection and compulsory-liability expiry editors accept Japanese era/year/month/day fields and preview the converted Gregorian date. Enter `1` for the first year of an era; invalid dates, dates outside the chosen era and incomplete entries block saving. Existing Gregorian dates are converted back when editing; lists, order details, storage, imports and expiry reminders continue to use Gregorian `YYYY-MM-DD`. Clearing the date remains supported. No database migration is required.
 
